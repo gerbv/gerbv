@@ -220,6 +220,7 @@ LimeSDR-QPCIe_1v2-RoundHoles | LimeSDR-QPCIe_1v2-RoundHoles.drl
 Altium_inch_file_format | Altium_inch_file_format.drl
 Altium_file_format_inch | Altium_file_format_inch.drl
 Altium_file_format_inch_lz | Altium_file_format_inch_lz.drl
+Altium_file_format_metric | Altium_file_format_metric.gbx Altium_file_format_metric.drl
 Ruthie_V1R0-Plated | Ruthie_V1R0-Plated.drl
 
 # Excellon pattern repeat (M25 begin, M01 end, M02 repeat at offset)
