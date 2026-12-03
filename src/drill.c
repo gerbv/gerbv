@@ -108,7 +108,8 @@ typedef struct drill_state {
     /* Used as a backup when temporarily switching to INCH. */
     number_fmt_t backup_number_format;
 
-    /* 0 means we don't try to autodetect any of the other values */
+    /* 0 means we don't try to autodetect any of the other values
+     * (user explicitly disabled autodetect via layer attributes). */
     int autod;
     
     /* in FMT_USER this specifies the number of digits before the
@@ -118,11 +119,13 @@ typedef struct drill_state {
      */
     int decimals;
 
-    /* When FILE_FORMAT=N:M is parsed, stores N (digits before decimal).
-     * Used to correctly set decimals when trailing zero suppression is
-     * later specified via INCH,LZ or METRIC,LZ, because decimals must be
-     * N (not M) in FMT_USER + trailing suppression mode. */
+    /* When FILE_FORMAT=N:M is parsed, stores N (digits before decimal)
+     * and M (digits after decimal).  Used to correctly set decimals when
+     * zero suppression is specified via INCH/METRIC with LZ or TZ,
+     * because decimals must be N in FMT_USER + trailing suppression mode
+     * and M otherwise. */
     int digits_before;
+    int digits_after;
 
     /* Routing mode state (G00/G01 + M15/M16/M17) */
     drill_g_code_t route_mode;  /* DRILL_G_DRILL (default), DRILL_G_ROUT, or DRILL_G_LINEARMOVE */
@@ -741,6 +744,10 @@ parse_drillfile(gerb_file_t *fd, gerbv_HID_Attribute *attr_list, int n_attr, int
 
 	if (GERBV_UNIT_MM == hid_attrs[HA_xy_units].default_val.int_value) {
 	    state->unit = GERBV_UNIT_MM;
+	    state->header_number_format = FMT_000_000;
+	} else {
+	    state->unit = GERBV_UNIT_INCH;
+	    state->header_number_format = FMT_00_0000;
 	}
 
 	switch (hid_attrs[HA_suppression].default_val.int_value) {
@@ -1139,18 +1146,22 @@ parse_drillfile(gerb_file_t *fd, gerbv_HID_Attribute *attr_list, int n_attr, int
 		    }
 		}
 		if (state->autod) {
-		    state->number_format = state->backup_number_format;
+		    if (state->number_format == FMT_00_0000) {
+			state->number_format = state->backup_number_format;
+		    }
 		    state->unit = GERBV_UNIT_MM;
 		}
 		break;
 	    case DRILL_M_IMPERIAL :
 		if (state->autod) {
-		    if (state->number_format != FMT_00_0000) {
-			/* save metric format definition for later */
-			state->backup_number_format = state->number_format;
+		    if (state->number_format != FMT_USER) {
+			if (state->number_format != FMT_00_0000) {
+			    /* save metric format definition for later */
+			    state->backup_number_format = state->number_format;
+			}
+			state->number_format = FMT_00_0000;
+			state->decimals = 4;
 		    }
-		    state->number_format = FMT_00_0000;
-		    state->decimals = 4;
 		    state->unit = GERBV_UNIT_INCH;
 		}
 
@@ -1558,9 +1569,13 @@ parse_drillfile(gerb_file_t *fd, gerbv_HID_Attribute *attr_list, int n_attr, int
 	break;
 	
     case FMT_USER:
-	DPRINTF("%s():  Keeping user specified number of decimal places (%d)\n",
-		 __FUNCTION__,
-		 hid_attrs[HA_digits].default_val.int_value);
+	if (state->autod) {
+	    hid_attrs[HA_digits].default_val.int_value = state->decimals;
+	} else {
+	    DPRINTF("%s():  Keeping user specified number of decimal places (%d)\n",
+		     __FUNCTION__,
+		     hid_attrs[HA_digits].default_val.int_value);
+	}
 	break;
 	
     default:
@@ -2143,36 +2158,41 @@ drill_parse_header_is_metric(gerb_file_t *fd, drill_state_t *state,
 		break;
 	    }
 
-	    if (c == 'L') {
-		DPRINTF("    %s(): Detected a file that probably has "
-			"trailing zero suppression\n", __FUNCTION__);
-		image->format->omit_zeros = GERBV_OMIT_ZEROS_TRAILING;
-	    } else {
-		DPRINTF("    %s(): Detected a file that probably has "
-			"leading zero suppression\n", __FUNCTION__);
-		image->format->omit_zeros = GERBV_OMIT_ZEROS_LEADING;
-	    }
+	    if (state->autod) {
+		if (c == 'L') {
+		    DPRINTF("    %s(): Detected a file that probably has "
+			    "trailing zero suppression\n", __FUNCTION__);
+		    image->format->omit_zeros = GERBV_OMIT_ZEROS_TRAILING;
+		} else {
+		    DPRINTF("    %s(): Detected a file that probably has "
+			    "leading zero suppression\n", __FUNCTION__);
+		    image->format->omit_zeros = GERBV_OMIT_ZEROS_LEADING;
+		}
 
-	    if (!state->autod && state->number_format == FMT_USER
-	    &&  state->digits_before > 0 && c == 'L') {
-		/* FILE_FORMAT=N:M was seen; for trailing suppression,
-		 * decimals must be N (digits before decimal point). */
-		state->decimals = state->digits_before;
-	    }
+		/* Tool definitions always use standard metric format
+		 * (1 um resolution), regardless of FILE_FORMAT= settings. */
+		state->header_number_format = FMT_000_000;
 
-	    /* Tool definitions always use standard metric format
-	     * (1 um resolution), regardless of FILE_FORMAT= settings. */
-	    state->header_number_format = FMT_000_000;
-
-	    if (state->autod && state->number_format != FMT_USER) {
-		/* Default metric number format is 6-digit, 1 um
-		 * resolution.  If the number_format is already
-		 * FMT_USER, that means that we have set the number
-		 * format in another way, maybe with one of the altium
-		 * FILE_FORMAT= style comments, so don't do this
-		 * default. */
-		state->number_format = FMT_000_000;
-		state->decimals = 3;
+		if (state->number_format == FMT_USER) {
+		    if (c == 'L' && state->digits_before > 0) {
+			/* FILE_FORMAT=N:M was seen; for trailing suppression,
+			 * decimals must be N (digits before decimal point). */
+			state->decimals = state->digits_before;
+		    } else if (c == 'T' && state->digits_after >= 0) {
+			/* FILE_FORMAT=N:M was seen; for leading suppression,
+			 * decimals must be M (digits after decimal point). */
+			state->decimals = state->digits_after;
+		    }
+		} else {
+		    /* Default metric number format is 6-digit, 1 um
+		     * resolution.  If the number_format is already
+		     * FMT_USER, that means that we have set the number
+		     * format in another way, maybe with one of the altium
+		     * FILE_FORMAT= style comments, so don't do this
+		     * default. */
+		    state->number_format = FMT_000_000;
+		    state->decimals = 3;
+		}
 	    }
 
 	    if (',' == gerb_fgetc(fd)) {
@@ -2275,7 +2295,8 @@ drill_parse_header_is_metric(gerb_file_t *fd, drill_state_t *state,
     }
 
     if (state->autod) {
-        state->unit = GERBV_UNIT_MM;
+	state->header_number_format = FMT_000_000;
+	state->unit = GERBV_UNIT_MM;
     }
 
     return 1;
@@ -2348,13 +2369,20 @@ drill_parse_header_is_metric_comment(gerb_file_t *fd, drill_state_t *state,
     /* We've failed to read a number. */
     return 0;
   }
-  state->number_format = FMT_USER;
-  /* header_number_format is intentionally NOT set here — tool definitions
-   * use standard formats (FMT_00_0000 for inch, FMT_000_000 for metric),
-   * never FMT_USER.  See issue #214. */
-  state->decimals = digits_after;
-  state->digits_before = digits_before;
-  state->autod = 0;
+  if (state->autod) {
+    state->number_format = FMT_USER;
+    /* header_number_format is intentionally NOT set here — tool definitions
+     * use standard formats (FMT_00_0000 for inch, FMT_000_000 for metric),
+     * never FMT_USER.  See issue #214. */
+    state->digits_before = digits_before;
+    state->digits_after = digits_after;
+    if (image->format->omit_zeros == GERBV_OMIT_ZEROS_TRAILING
+        && digits_before > 0) {
+      state->decimals = digits_before;
+    } else {
+      state->decimals = digits_after;
+    }
+  }
   return 1;
 } /* drill_parse_header_is_metric_comment() */
 
@@ -2392,28 +2420,37 @@ drill_parse_header_is_inch(gerb_file_t *fd, drill_state_t *state,
 	if (c != EOF && 'Z' == gerb_fgetc(fd)) {
 	    switch (c) {
 	    case 'L':
-		image->format->omit_zeros = GERBV_OMIT_ZEROS_TRAILING;
-		state->header_number_format = FMT_00_0000;
 		if (state->autod) {
-		    state->number_format = FMT_00_0000;
-		    state->decimals = 4;
-		} else if (state->number_format == FMT_USER
-			&& state->digits_before > 0) {
-		    /* FILE_FORMAT=N:M was seen; for trailing suppression,
-		     * decimals must be N (digits before decimal point). */
-		    state->decimals = state->digits_before;
+		    image->format->omit_zeros = GERBV_OMIT_ZEROS_TRAILING;
+		    state->header_number_format = FMT_00_0000;
+		    if (state->number_format == FMT_USER) {
+			if (state->digits_before > 0) {
+			    /* FILE_FORMAT=N:M was seen; for trailing suppression,
+			     * decimals must be N (digits before decimal point). */
+			    state->decimals = state->digits_before;
+			}
+		    } else {
+			state->number_format = FMT_00_0000;
+			state->decimals = 4;
+		    }
 		}
 		break;
 
 	    case 'T':
-		image->format->omit_zeros = GERBV_OMIT_ZEROS_LEADING;
-		state->header_number_format = FMT_00_0000;
 		if (state->autod) {
-		    state->number_format = FMT_00_0000;
-		    state->decimals = 4;
+		    image->format->omit_zeros = GERBV_OMIT_ZEROS_LEADING;
+		    state->header_number_format = FMT_00_0000;
+		    if (state->number_format == FMT_USER) {
+			if (state->digits_after >= 0) {
+			    /* For TZ (leading suppression), decimals is M
+			     * (digits after decimal point). */
+			    state->decimals = state->digits_after;
+			}
+		    } else {
+			state->number_format = FMT_00_0000;
+			state->decimals = 4;
+		    }
 		}
-		/* For TZ (leading suppression), decimals stays as M (digits
-		 * after decimal, already set by FILE_FORMAT parser). */
 		break;
 
 	    default:
@@ -2437,7 +2474,8 @@ drill_parse_header_is_inch(gerb_file_t *fd, drill_state_t *state,
     }
 
     if (state->autod) {
-        state->unit = GERBV_UNIT_INCH;
+	state->header_number_format = FMT_00_0000;
+	state->unit = GERBV_UNIT_INCH;
     }
 
     return 1;
