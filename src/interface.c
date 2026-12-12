@@ -159,6 +159,29 @@ GdkPixbuf *pixbuf_from_icon(const icon *icon)
                                   NULL, NULL);
 }
 
+static GdkPixbuf *
+move_layer_icon_pixbuf (void)
+{
+	GdkPixbuf *pixbuf = gdk_pixbuf_new (GDK_COLORSPACE_RGB, TRUE, 8, 22, 22);
+	guchar *pixels = gdk_pixbuf_get_pixels (pixbuf);
+	int stride = gdk_pixbuf_get_rowstride (pixbuf);
+
+	for (int y = 0; y < 22; y++) {
+		guchar *row = pixels + y * stride;
+		for (int x = 0; x < 22; x++) {
+			guchar *p = row + x * 4;
+			switch (move_layer_pixels[y][x]) {
+			case '.': p[0] = 0x40; p[1] = 0x48; p[2] = 0x52; p[3] = 0xff; break;
+			case '+': p[0] = 0x98; p[1] = 0xa2; p[2] = 0xae; p[3] = 0xff; break;
+			case 'b': p[0] = 0x24; p[1] = 0x76; p[2] = 0xb4; p[3] = 0xff; break;
+			case 'w': p[0] = 0xff; p[1] = 0xff; p[2] = 0xff; p[3] = 0xff; break;
+			default:  p[0] = 0x00; p[1] = 0x00; p[2] = 0x00; p[3] = 0x00; break;
+			}
+		}
+	}
+	return pixbuf;
+}
+
 /* ---------------------------------------------- */
 void
 interface_create_gui (int req_width, int req_height)
@@ -249,6 +272,7 @@ interface_create_gui (int req_width, int req_height)
 	GtkWidget *pan_tool;
 	GtkWidget *zoom_tool;
 	GtkWidget *measure_tool;
+	GtkWidget *move_layer_tool;
 	GtkWidget *menuitem_help;
 	GtkWidget *layer_visibility_menu;
 	GtkWidget *layer_visibility_main_menu;
@@ -282,6 +306,7 @@ interface_create_gui (int req_width, int req_height)
 	GtkWidget *toggletoolbutton_pan;
 	GtkWidget *toggletoolbutton_zoom;
 	GtkWidget *toggletoolbutton_measure;
+	GtkWidget *toggletoolbutton_move_layer;
 	GtkWidget *hpaned1;
 	GtkWidget *sidepane_vbox;
 	GtkWidget *sidepane_notebook;
@@ -321,6 +346,7 @@ interface_create_gui (int req_width, int req_height)
 	GdkPixbuf *zoompixbuf;
 	GtkWidget *zoomimage;
 	GdkPixbuf *measurepixbuf;
+	GdkPixbuf *move_layer_pixbuf;
 	GtkWidget *measureimage;
 	GdkPixbuf *movepixbuf;
 	GtkWidget *moveimage;
@@ -355,6 +381,7 @@ interface_create_gui (int req_width, int req_height)
 	movepixbuf = pixbuf_from_icon(&move);
 	zoompixbuf = pixbuf_from_icon(&lzoom);
 	measurepixbuf = pixbuf_from_icon(&ruler);
+	move_layer_pixbuf = move_layer_icon_pixbuf ();
 
 	tooltips = gtk_tooltips_new();
 	accel_group = gtk_accel_group_new ();
@@ -990,6 +1017,14 @@ interface_create_gui (int req_width, int req_height)
 	gtk_container_add (GTK_CONTAINER (menuitem_tools_menu), measure_tool);
 	gtk_tooltips_set_tip (tooltips, measure_tool, _("Measure distances on the screen"), NULL);
 
+	move_layer_tool = gtk_image_menu_item_new_with_mnemonic (_("Move _Layer Tool"));
+	tempImage = gtk_image_new_from_pixbuf (move_layer_pixbuf);
+	gtk_image_menu_item_set_image (GTK_IMAGE_MENU_ITEM (move_layer_tool), tempImage);
+	SET_ACCELS (move_layer_tool, ACCEL_TOOLS_MOVE_LAYER);
+	gtk_container_add (GTK_CONTAINER (menuitem_tools_menu), move_layer_tool);
+	gtk_tooltips_set_tip (tooltips, move_layer_tool,
+			_("Move the active layer by left clicking and dragging"), NULL);
+
 	menuitem_help = gtk_menu_item_new_with_mnemonic (_("_Help"));
 	gtk_container_add (GTK_CONTAINER (menubar1), menuitem_help);
 
@@ -1115,6 +1150,14 @@ interface_create_gui (int req_width, int req_height)
 	gtk_tooltips_set_tip (tooltips, toggletoolbutton_measure, _("Measure distances on the screen"), NULL);
 	gtk_container_add (GTK_CONTAINER (button_toolbar), toggletoolbutton_measure);
 	
+	toggletoolbutton_move_layer = GTK_WIDGET (gtk_toggle_tool_button_new ());
+	gtk_tool_button_set_icon_widget (GTK_TOOL_BUTTON (toggletoolbutton_move_layer),
+			gtk_image_new_from_pixbuf (move_layer_pixbuf));
+	g_object_unref (move_layer_pixbuf);
+	gtk_tooltips_set_tip (tooltips, toggletoolbutton_move_layer,
+			_("Move the active layer by left clicking and dragging"), NULL);
+	gtk_container_add (GTK_CONTAINER (button_toolbar), toggletoolbutton_move_layer);
+
 	hpaned1 = gtk_hpaned_new ();
 	gtk_box_pack_start (GTK_BOX (vbox1), hpaned1, TRUE, TRUE, 0);
 	gtk_paned_set_position (GTK_PANED (hpaned1), 225);
@@ -1528,6 +1571,8 @@ interface_create_gui (int req_width, int req_height)
 	                  G_CALLBACK (callbacks_change_tool), (gpointer) 2);
 	g_signal_connect ((gpointer) measure_tool, "activate",
 	                  G_CALLBACK (callbacks_change_tool), (gpointer) 3);
+	g_signal_connect (move_layer_tool, "activate",
+	                  G_CALLBACK (callbacks_change_tool), GINT_TO_POINTER (MOVE_LAYER));
 
 	/* --- Help menu --- */
 	/*
@@ -1581,6 +1626,8 @@ interface_create_gui (int req_width, int req_height)
 	                  G_CALLBACK (callbacks_change_tool), (gpointer) 2);
 	g_signal_connect ((gpointer) toggletoolbutton_measure, "clicked",
 	                  G_CALLBACK (callbacks_change_tool), (gpointer) 3);
+	g_signal_connect (toggletoolbutton_move_layer, "clicked",
+	                  G_CALLBACK (callbacks_change_tool), GINT_TO_POINTER (MOVE_LAYER));
 
 	g_signal_connect ((gpointer) statusUnitComboBox, "changed",
 	                  G_CALLBACK (callbacks_statusbar_unit_combo_box_changed),
@@ -1676,6 +1723,8 @@ interface_create_gui (int req_width, int req_height)
 		       GTK_SIGNAL_FUNC(callbacks_drawingarea_expose_event), NULL);
 	gtk_signal_connect(GTK_OBJECT(drawingarea),"configure_event",
 		       GTK_SIGNAL_FUNC(callbacks_drawingarea_configure_event), NULL);
+	g_signal_connect (drawingarea, "grab-broken-event",
+			G_CALLBACK (callbacks_drawingarea_grab_broken), NULL);
 	gtk_signal_connect(GTK_OBJECT(drawingarea), "motion_notify_event",
 		       GTK_SIGNAL_FUNC(callbacks_drawingarea_motion_notify_event), NULL);
 	gtk_signal_connect(GTK_OBJECT(drawingarea), "button_press_event",
@@ -1728,6 +1777,7 @@ interface_create_gui (int req_width, int req_height)
 	screen.win.toolButtonPan = toggletoolbutton_pan;
 	screen.win.toolButtonZoom = toggletoolbutton_zoom;
 	screen.win.toolButtonMeasure = toggletoolbutton_measure;
+	screen.win.toolButtonMoveLayer = toggletoolbutton_move_layer;
 
 	/* make sure tooltips show on gtk <2.12 systems */
 	gtk_tooltips_enable (tooltips);
@@ -1788,6 +1838,8 @@ interface_create_gui (int req_width, int req_height)
 	screen.win.statusMessageLeft = statusbar_label_left;
 	screen.win.statusMessageRight = statusbar_label_right;
 	screen.win.layerTree = tree;
+	g_signal_connect_swapped (gtk_tree_view_get_selection (GTK_TREE_VIEW (tree)),
+			"changed", G_CALLBACK (render_schedule_drag_cache), NULL);
 	screen.win.treeIsUpdating = FALSE;
 
 	/* Request label largest width: negative mils coords require largest space */
@@ -2411,29 +2463,13 @@ gerbv_user_transformation_t startTransform = trans;
 	gtk_misc_set_alignment (GTK_MISC (tempWidget), 0.0, 0.5);
 	gtk_table_attach ((GtkTable *) tableWidget, tempWidget,0,2,9,10,GTK_EXPAND|GTK_FILL,0,0,5);
 
-	tempWidget = gtk_label_new (_("Rotation (degrees):"));
+	tempWidget = gtk_label_new (_("Angle (degrees, CCW):"));
 	gtk_misc_set_alignment (GTK_MISC (tempWidget), 0.0, 0.5);
 	gtk_table_attach ((GtkTable *) tableWidget, tempWidget,1,2,10,11,GTK_FILL,0,5,0);
-	spin5 = gtk_combo_box_new_text();
-	gtk_combo_box_append_text (GTK_COMBO_BOX(spin5), _("None"));
-	gtk_combo_box_append_text (GTK_COMBO_BOX(spin5), _("90 deg CCW"));
-	gtk_combo_box_append_text (GTK_COMBO_BOX(spin5), _("180 deg CCW"));
-	gtk_combo_box_append_text (GTK_COMBO_BOX(spin5), _("270 deg CCW"));
-	gdouble rot_deg = RAD2DEG(trans->rotation);
-	if (rot_deg < 135 && rot_deg >= 45)
-		gtk_combo_box_set_active (GTK_COMBO_BOX(spin5), 1);
-	else if (rot_deg < 225 && rot_deg >= 135)
-		gtk_combo_box_set_active (GTK_COMBO_BOX(spin5), 2);
-	else if (rot_deg < 315 && rot_deg >= 225)
-		gtk_combo_box_set_active (GTK_COMBO_BOX(spin5), 3);
-	else
-		gtk_combo_box_set_active (GTK_COMBO_BOX(spin5), 0);
-#if 0
-	adj = (GtkAdjustment *) gtk_adjustment_new (RAD2DEG(trans->rotation), -1000000, 1000000,
-		1, 10, 0.0);
-	spin5 = (GtkWidget *) gtk_spin_button_new (adj, 0, 3);
-#endif
-
+	adj = GTK_ADJUSTMENT (gtk_adjustment_new (RAD2DEG (trans->rotation),
+			-1000000, 1000000, 1, 10, 0));
+	spin5 = gtk_spin_button_new (adj, 0.1, 4);
+	gtk_spin_button_set_numeric (GTK_SPIN_BUTTON (spin5), TRUE);
 	gtk_table_attach ((GtkTable *) tableWidget, spin5,2,3,10,11,GTK_FILL,0,0,0);
 
 	gtk_table_set_row_spacing ((GtkTable *) tableWidget, 10, 8);
@@ -2476,7 +2512,7 @@ gerbv_user_transformation_t startTransform = trans;
 					 GTK_SIGNAL_FUNC(callbacks_live_edit), spin3);
 	g_signal_connect(GTK_OBJECT(spin4), "value_changed",
 					 GTK_SIGNAL_FUNC(callbacks_live_edit), spin4);
-	g_signal_connect(GTK_OBJECT(spin5), "changed",
+	g_signal_connect(GTK_OBJECT(spin5), "value_changed",
 					 GTK_SIGNAL_FUNC(callbacks_live_edit), spin5);
 	g_signal_connect(GTK_OBJECT(check1), "toggled",
 					 GTK_SIGNAL_FUNC(callbacks_live_edit), check1);
@@ -2523,16 +2559,11 @@ gerbv_user_transformation_t startTransform = trans;
 
 			trans->scaleX = gtk_spin_button_get_value ((GtkSpinButton *)spin3);
 			trans->scaleY = gtk_spin_button_get_value ((GtkSpinButton *)spin4);
-			gint rotationIndex = gtk_combo_box_get_active ((GtkComboBox *)spin5);
-
-			if (rotationIndex == 0)
-				trans->rotation = 0;
-			else if (rotationIndex == 1)
-				trans->rotation = M_PI_2;
-			else if (rotationIndex == 2)
-				trans->rotation = M_PI;
-			else if (rotationIndex == 3)
-				trans->rotation = M_PI + M_PI_2;
+			double rot = fmod (DEG2RAD (gtk_spin_button_get_value (GTK_SPIN_BUTTON (spin5))),
+					2.0 * M_PI);
+			if (fabs (remainder (rot, 2.0 * M_PI)) < GERBV_PRECISION_ANGLE_RAD)
+				rot = 0.0;
+			trans->rotation = rot;
 
 			trans->mirrorAroundX = gtk_toggle_button_get_active ((GtkToggleButton *) check1);
 			trans->mirrorAroundY = gtk_toggle_button_get_active ((GtkToggleButton *) check2);

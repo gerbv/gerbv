@@ -42,21 +42,23 @@ gboolean
 gerbv_export_drill_file_from_image (const gchar *filename, gerbv_image_t *inputImage,
 		gerbv_user_transformation_t *transform) {
 	FILE *fd;
-	GArray *apertureTable = g_array_new(FALSE, FALSE, sizeof(int));
 	gerbv_net_t *net;
-	
-	/* force gerbv to output decimals as dots (not commas for other locales) */
-	setlocale(LC_NUMERIC, "C");
-	
-	if ((fd = g_fopen(filename, "w")) == NULL) {
-		GERB_COMPILE_ERROR( _("Can't open file for writing: %s"),
-				filename);
-		return FALSE;
-	}
 	
 	/* duplicate the image, cleaning it in the process */
 	gerbv_image_t *image = gerbv_image_duplicate_image (inputImage, transform);
-	
+	if (!image)
+		return FALSE;
+
+	if ((fd = g_fopen(filename, "w")) == NULL) {
+		GERB_COMPILE_ERROR( _("Can't open file for writing: %s"),
+				filename);
+		gerbv_destroy_image (image);
+		return FALSE;
+	}
+
+	GArray *apertureTable = g_array_new(FALSE, FALSE, sizeof(int));
+	setlocale(LC_NUMERIC, "C");
+
 	/* write header info */
 	fprintf(fd, "M48\n");
 	fprintf(fd, "INCH,TZ\n");

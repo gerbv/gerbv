@@ -193,6 +193,14 @@ abort by pressing escape. By holding down the Shift key when you press the
 mouse button, you will select an area where the point you started at will be
 the center of your selection.
 
+.SH POSITIONING LAYERS
+Select a visible layer and choose Tools > Move Layer Tool (5). Hold the
+left mouse button and drag in the drawing area. Release to place the layer
+or press Escape to cancel. Middle-drag pans the entire view.
+Use Edit layer to enter exact offsets or a signed rotation in degrees.
+Positive angles rotate counterclockwise about the drawing origin before
+translation. Save the project to keep these settings.
+
 .SH MEASUREMENTS
 You can do measurement on the image displayed. Select Measure Tool, the cursor
 changes to a plus. By using left mouse button you can draw the lines that you

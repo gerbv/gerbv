@@ -160,14 +160,18 @@ export_rs274x_write_apertures (FILE *fd, gerbv_image_t *image) {
 				break;
 		}
 		if (writeAperture) {
-			/* write the parameter list */
-			for (j=0; j<(numberOfRequiredParameters + numberOfOptionalParameters); j++) {
-				if ((j < numberOfRequiredParameters) || (currentAperture->parameter[j] != 0)) {
-					/* print the "X" character to separate the parameters */
-					if (j>0)
-						fprintf(fd, "X");
-					fprintf(fd, "%.4f",currentAperture->parameter[j]);
-				}
+			int total = numberOfRequiredParameters + numberOfOptionalParameters;
+			int last = numberOfRequiredParameters - 1;
+			for (j = numberOfRequiredParameters; j < total; j++) {
+				if (currentAperture->parameter[j] != 0)
+					last = j;
+			}
+			/* write the parameter list, keeping intermediate zeros before later parameters */
+			for (j = 0; j <= last; j++) {
+				/* print the "X" character to separate the parameters */
+				if (j > 0)
+					fprintf(fd, "X");
+				fprintf(fd, "%.4f", currentAperture->parameter[j]);
 			}
 			fprintf(fd, "*%%\n");
 		}
@@ -203,9 +207,6 @@ gerbv_export_rs274x_file_from_image (const gchar *filename, gerbv_image_t *input
 	gboolean insidePolygon=FALSE;
 	gerbv_user_transformation_t *thisTransform;
 
-	// force gerbv to output decimals as dots (not commas for other locales)
-	setlocale(LC_NUMERIC, "C");
-
 	if (transform != NULL) {
 		thisTransform = transform;
 	} else {
@@ -213,15 +214,20 @@ gerbv_export_rs274x_file_from_image (const gchar *filename, gerbv_image_t *input
 						{0,0,1,1,0,FALSE,FALSE,FALSE};
 		thisTransform = &identityTransform;
 	}
+	/* duplicate the image, cleaning it in the process */
+	gerbv_image_t *image = gerbv_image_duplicate_image (inputImage, thisTransform);
+	if (!image)
+		return FALSE;
+
 	if ((fd = g_fopen(filename, "w")) == NULL) {
 		GERB_COMPILE_ERROR(_("Can't open file for writing: %s"),
 				filename);
+		gerbv_destroy_image (image);
 		return FALSE;
 	}
-	
-	/* duplicate the image, cleaning it in the process */
-	gerbv_image_t *image = gerbv_image_duplicate_image (inputImage, thisTransform);
-	
+
+	setlocale(LC_NUMERIC, "C");
+
 	/* write header info */
 	fprintf(fd, "G04 This is an RS-274x file exported by *\n");
 	fprintf(fd, "G04 gerbv version %s *\n",VERSION);
@@ -248,8 +254,7 @@ gerbv_export_rs274x_file_from_image (const gchar *filename, gerbv_image_t *input
 		fprintf(fd, "%%PF%s*%%\n",image->info->plotterFilm);
 
 	/* image rotation */
-	if ((image->info->imageRotation != 0.0)
-	     ||  (thisTransform->rotation != 0.0))
+	if (image->info->imageRotation != 0.0)
 		fprintf(fd, "%%IR%d*%%\n",
 		        (int)round(RAD2DEG(image->info->imageRotation))%360);
 
@@ -267,11 +272,6 @@ gerbv_export_rs274x_file_from_image (const gchar *filename, gerbv_image_t *input
 			fprintf(fd, "%.4f",image->info->imageJustifyOffsetB);
 		fprintf(fd, "*%%\n");
 
-	}
-	/* handle scale user orientation transforms */
-	if (fabs(thisTransform->scaleX - 1) > GERBV_PRECISION_LINEAR_INCH
-	||  fabs(thisTransform->scaleY - 1) > GERBV_PRECISION_LINEAR_INCH) {
-		fprintf(fd, "%%SFA%.4fB%.4f*%%\n",thisTransform->scaleX,thisTransform->scaleY);
 	}
 	/* handle mirror image user orientation transform */
 	if ((thisTransform->mirrorAroundX)||(thisTransform->mirrorAroundY)) {

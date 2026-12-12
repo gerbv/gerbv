@@ -413,7 +413,167 @@ gerbv_image_duplicate_aperture (gerbv_aperture_t *oldAperture)
     return newAperture;
 }
 
+/* R and O apertures have no angle field. Use a center line and, for
+ * obrounds, two round caps. Rotate all primitives about the flash center. */
 static void
+rotate_flash_as_macro (gerbv_aperture_t *aper, double degrees)
+{
+	double w = aper->parameter[0], h = aper->parameter[1];
+	double hole_x = aper->parameter[2], hole_y = aper->parameter[3];
+	gerbv_simplified_amacro_t **next = &aper->simplified;
+	gerbv_simplified_amacro_t *part;
+
+	if (aper->type == GERBV_APTYPE_CIRCLE) {
+		/* A rectangular hole has its own orientation even on a round pad. */
+		hole_x = aper->parameter[1];
+		hole_y = aper->parameter[2];
+		*next = part = g_new0 (gerbv_simplified_amacro_t, 1);
+		part->type = GERBV_APTYPE_MACRO_CIRCLE;
+		part->parameter[CIRCLE_EXPOSURE] = 1;
+		part->parameter[CIRCLE_DIAMETER] = w;
+		next = &part->next;
+		w = h = 0;
+	} else if (aper->type == GERBV_APTYPE_OVAL) {
+		double d = MIN (w, h);
+		double rad = DEG2RAD (degrees);
+		for (int sign = -1; sign <= 1; sign += 2) {
+			double cx = sign * (w - d) / 2;
+			double cy = sign * (h - d) / 2;
+			gerbv_rotate_coord (&cx, &cy, rad);
+			*next = part = g_new0 (gerbv_simplified_amacro_t, 1);
+			part->type = GERBV_APTYPE_MACRO_CIRCLE;
+			part->parameter[CIRCLE_EXPOSURE] = 1;
+			part->parameter[CIRCLE_DIAMETER] = d;
+			part->parameter[CIRCLE_CENTER_X] = cx;
+			part->parameter[CIRCLE_CENTER_Y] = cy;
+			part->parameter[CIRCLE_ROTATION] = 0;
+			next = &part->next;
+			if (w == h)
+				break;
+		}
+		if (w > h)
+			w -= d;
+		else
+			h -= d;
+	}
+	if (w > 0 && h > 0) {
+		*next = part = g_new0 (gerbv_simplified_amacro_t, 1);
+		part->type = GERBV_APTYPE_MACRO_LINE21;
+		part->parameter[LINE21_EXPOSURE] = 1;
+		part->parameter[LINE21_WIDTH] = w;
+		part->parameter[LINE21_HEIGHT] = h;
+		part->parameter[LINE21_ROTATION] = degrees;
+		next = &part->next;
+	}
+	if (hole_x > 0) {
+		*next = part = g_new0 (gerbv_simplified_amacro_t, 1);
+		if (hole_y > 0) {
+			part->type = GERBV_APTYPE_MACRO_LINE21;
+			part->parameter[LINE21_WIDTH] = hole_x;
+			part->parameter[LINE21_HEIGHT] = hole_y;
+			part->parameter[LINE21_ROTATION] = degrees;
+		} else {
+			part->type = GERBV_APTYPE_MACRO_CIRCLE;
+			part->parameter[CIRCLE_DIAMETER] = hole_x;
+		}
+	}
+
+	aper->type = GERBV_APTYPE_MACRO;
+	aper->parameter[0] = hole_x > 0; /* clear primitive used */
+	aper->nuf_parameters = 1;
+}
+
+int
+gerbv_rect_draw_vertices (const gerbv_net_t *src, const gerbv_aperture_t *aper,
+		double vertices[6][2])
+{
+	double dx = aper->parameter[0] / 2.0;
+	double dy = aper->parameter[1] / 2.0;
+	double x1 = src->start_x, y1 = src->start_y;
+	double x2 = src->stop_x, y2 = src->stop_y;
+
+	if (x1 > x2)
+		dx = -dx;
+	if (y1 > y2)
+		dy = -dy;
+
+	double pts[6][2] = {
+		{ x1 - dx, y1 - dy },
+		{ x1 - dx, y1 + dy },
+		{ x2 - dx, y2 + dy },
+		{ x2 + dx, y2 + dy },
+		{ x2 + dx, y2 - dy },
+		{ x1 + dx, y1 - dy },
+	};
+	int count = 0;
+	for (int i = 0; i < 6; i++) {
+		int j = (i + 1) % 6;
+		if (pts[i][0] == pts[j][0] && pts[i][1] == pts[j][1])
+			continue;
+		vertices[count][0] = pts[i][0];
+		vertices[count++][1] = pts[i][1];
+	}
+	return count;
+}
+
+/* Convert a linear draw with a rectangular aperture into a closed G36/G37
+ * polygon region so non-90 degree rotations don't emit illegal D01 macros. */
+static gerbv_net_t *
+expand_rect_draw_to_parea (gerbv_net_t *parea_start, const gerbv_net_t *src,
+		const gerbv_aperture_t *aper,
+		const gerbv_user_transformation_t *trans)
+{
+	double pts[6][2];
+	int count = gerbv_rect_draw_vertices (src, aper, pts);
+	if (!count)
+		return parea_start;
+	for (int i = 0; i < count; i++)
+		gerbv_transform_coord (&pts[i][0], &pts[i][1], trans);
+
+	g_free (parea_start->cirseg);
+	parea_start->cirseg = NULL;
+	parea_start->interpolation = GERBV_INTERPOLATION_PAREA_START;
+	parea_start->aperture_state = GERBV_APERTURE_STATE_OFF;
+	parea_start->aperture = 0;
+	parea_start->start_x = parea_start->stop_x = pts[0][0];
+	parea_start->start_y = parea_start->stop_y = pts[0][1];
+
+	gerbv_net_t *tail = parea_start;
+	gerbv_net_t *move = g_new0 (gerbv_net_t, 1);
+	move->layer = parea_start->layer;
+	move->state = parea_start->state;
+	move->interpolation = GERBV_INTERPOLATION_LINEARx1;
+	move->aperture_state = GERBV_APERTURE_STATE_OFF;
+	move->start_x = move->stop_x = pts[0][0];
+	move->start_y = move->stop_y = pts[0][1];
+	tail->next = move;
+	tail = move;
+
+	for (int i = 0; i < count; i++) {
+		int j = (i + 1) % count;
+		gerbv_net_t *edge = g_new0 (gerbv_net_t, 1);
+		edge->layer = parea_start->layer;
+		edge->state = parea_start->state;
+		edge->interpolation = GERBV_INTERPOLATION_LINEARx1;
+		edge->aperture_state = GERBV_APERTURE_STATE_ON;
+		edge->start_x = pts[i][0];
+		edge->start_y = pts[i][1];
+		edge->stop_x = pts[j][0];
+		edge->stop_y = pts[j][1];
+		tail->next = edge;
+		tail = edge;
+	}
+
+	gerbv_net_t *end = g_new0 (gerbv_net_t, 1);
+	end->layer = parea_start->layer;
+	end->state = parea_start->state;
+	end->interpolation = GERBV_INTERPOLATION_PAREA_END;
+	end->aperture_state = GERBV_APERTURE_STATE_OFF;
+	tail->next = end;
+	return end;
+}
+
+static gboolean
 gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 		gerbv_image_t *destImage, gerbv_layer_t *lastLayer,
 		gerbv_netstate_t *lastState, gerbv_net_t *lastNet,
@@ -431,6 +591,7 @@ gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 	gerbv_simplified_amacro_t *sam;
 	int *trans_apers = NULL; /* Transformed apertures */
 	int aper_last_id = 0;
+	gboolean in_parea = FALSE;
 	guint	err_scale_circle = 0,
 		err_scale_line_macro = 0,
 		err_scale_poly_macro = 0,
@@ -438,21 +599,37 @@ gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 		err_scale_moire_macro = 0,
 		err_unknown_aperture = 0,
 		err_unknown_macro_aperture = 0,
-		err_rotate_oval = 0,
-		err_rotate_rect = 0;
+		err_no_free_aperture = 0,
+		err_rotate_draw = 0;
+
+	/* Cairo rotates before scaling in screen axes. The exporter scales
+	 * the local aperture first, so swap its axes at a quarter turn. */
+	gerbv_user_transformation_t local;
+	if (trans && trans->scaleX != trans->scaleY) {
+		double angle = fabs (remainder (trans->rotation, M_PI));
+		if (fabs (angle - M_PI_2) < GERBV_PRECISION_ANGLE_RAD) {
+			local = *trans;
+			local.scaleX = trans->scaleY;
+			local.scaleY = trans->scaleX;
+			trans = &local;
+		} else if (angle >= GERBV_PRECISION_ANGLE_RAD) {
+			GERB_COMPILE_ERROR (_("Oblique rotation requires equal X and Y scales for export."));
+			return FALSE;
+		}
+	}
 
 	if (trans && (trans->mirrorAroundX || trans->mirrorAroundY)) {
 		if (sourceImage->layertype != GERBV_LAYERTYPE_DRILL) {
 			GERB_COMPILE_ERROR(_("Exporting mirrored file "
 						"is not supported!"));
-			return;
+			return FALSE;
 		}
 	}
 
 	if (trans && trans->inverted) {
 		GERB_COMPILE_ERROR(_("Exporting inverted file "
 					"is not supported!"));
-		return;
+		return FALSE;
 	}
 
 	if (trans) {
@@ -538,6 +715,11 @@ gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 		if (trans == NULL)
 			continue;
 
+		if (currentNet->interpolation == GERBV_INTERPOLATION_PAREA_START)
+			in_parea = TRUE;
+		else if (currentNet->interpolation == GERBV_INTERPOLATION_PAREA_END)
+			in_parea = FALSE;
+
 		/* Transforming coords */
 		gerbv_transform_coord (&newNet->start_x,
 				&newNet->start_y, trans);
@@ -545,18 +727,56 @@ gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 				&newNet->stop_y, trans);
 
 		if (newNet->cirseg) {
-			/* Circular interpolation only exported by start, stop
-			 * end center coordinates. */
+			/* RS-274X exports arcs by start/stop/center, while DXF
+			 * also reads angle1/angle2 and width/height. */
 			gerbv_transform_coord (&newNet->cirseg->cp_x,
 				&newNet->cirseg->cp_y, trans);
+			if (fabs (trans->rotation) >= GERBV_PRECISION_ANGLE_RAD) {
+				double rot_deg = RAD2DEG (trans->rotation);
+				newNet->cirseg->angle1 += rot_deg;
+				newNet->cirseg->angle2 += rot_deg;
+			}
+			if (trans->scaleX == trans->scaleY && trans->scaleX != 1.0) {
+				newNet->cirseg->width *= trans->scaleX;
+				newNet->cirseg->height *= trans->scaleY;
+			}
 		}
+
+		if (in_parea || currentNet->interpolation == GERBV_INTERPOLATION_PAREA_END
+				|| currentNet->interpolation == GERBV_INTERPOLATION_DELETED
+				|| newNet->aperture_state == GERBV_APERTURE_STATE_OFF)
+			continue;
 
 		if (destImage->aperture[newNet->aperture] == NULL)
 			continue;
 
+		double rot_norm = remainder (trans->rotation, 2.0 * M_PI);
 		if (trans->scaleX == 1.0 && trans->scaleY == 1.0
-		&& fabs(trans->rotation) < GERBV_PRECISION_ANGLE_RAD)
+				&& fabs (rot_norm) < GERBV_PRECISION_ANGLE_RAD)
 			continue;
+
+		aper_type = destImage->aperture[newNet->aperture]->type;
+		if (newNet->aperture_state == GERBV_APERTURE_STATE_ON &&
+				(aper_type == GERBV_APTYPE_RECTANGLE ||
+				 aper_type == GERBV_APTYPE_OVAL ||
+				 (aper_type == GERBV_APTYPE_CIRCLE &&
+				  destImage->aperture[newNet->aperture]->parameter[2] > 0))) {
+			double angle = remainder (trans->rotation, M_PI);
+			if (fabs (angle) >= GERBV_PRECISION_ANGLE_RAD &&
+					fabs (fabs (angle) - M_PI_2) >= GERBV_PRECISION_ANGLE_RAD) {
+				if (aper_type == GERBV_APTYPE_RECTANGLE &&
+						(currentNet->interpolation == GERBV_INTERPOLATION_LINEARx1 ||
+						 currentNet->interpolation == GERBV_INTERPOLATION_LINEARx10 ||
+						 currentNet->interpolation == GERBV_INTERPOLATION_LINEARx01 ||
+						 currentNet->interpolation == GERBV_INTERPOLATION_LINEARx001)) {
+					lastNet = expand_rect_draw_to_parea (newNet, currentNet,
+							destImage->aperture[newNet->aperture], trans);
+				} else {
+					err_rotate_draw++;
+				}
+				continue;
+			}
+		}
 
 		/* Aperture is already transformed, use it */
 		if (trans_apers[newNet->aperture] != -1) {
@@ -565,65 +785,96 @@ gerbv_image_copy_all_nets (gerbv_image_t *sourceImage,
 		}
 
 		/* Transforming apertures */
-		aper_type = destImage->aperture[newNet->aperture]->type;
+		aper = NULL;
 		switch (aper_type) {
 		case GERBV_APTYPE_NONE:
-		case GERBV_APTYPE_POLYGON:
 			break;
+		case GERBV_APTYPE_POLYGON: {
+			gboolean uniform_scale = (trans->scaleX == trans->scaleY && trans->scaleX != 1.0);
+			gboolean has_rot = fabs (rot_norm) >= GERBV_PRECISION_ANGLE_RAD;
+			if (trans->scaleX != trans->scaleY)
+				err_scale_poly_macro++;
+			if (!uniform_scale && !has_rot)
+				break;
+			aper = gerbv_image_duplicate_aperture (destImage->aperture[newNet->aperture]);
+			if (uniform_scale) {
+				aper->parameter[0] *= trans->scaleX;
+				aper->parameter[3] *= trans->scaleX;
+				aper->parameter[4] *= trans->scaleY;
+			}
+			if (has_rot) {
+				double deg = fmod (aper->parameter[2] + RAD2DEG (trans->rotation), 360.0);
+				if (deg < 0.0)
+					deg += 360.0;
+				if (deg < 1e-6 || deg > 360.0 - 1e-6)
+					deg = 0.0;
+				aper->parameter[2] = deg;
+				aper->nuf_parameters = MAX (aper->nuf_parameters, 3);
+			}
+			break;
+		}
 
-		case GERBV_APTYPE_CIRCLE:
-			if (trans->scaleX == trans->scaleY
-					&& trans->scaleX == 1.0) {
+		case GERBV_APTYPE_CIRCLE: {
+			const gerbv_aperture_t *circle = destImage->aperture[newNet->aperture];
+			double angle = remainder (rot_norm, M_PI);
+			if (trans->scaleX != trans->scaleY) {
+				err_scale_circle++;
 				break;
 			}
-
-			if (trans->scaleX == trans->scaleY) {
-				aper = gerbv_image_duplicate_aperture (
-						destImage->aperture[
-							newNet->aperture]);
-				aper->parameter[0] *= trans->scaleX;
-
-				trans_apers[newNet->aperture] = ++aper_last_id;
-				destImage->aperture[aper_last_id] = aper;
-				newNet->aperture = aper_last_id;
-			} else {
-				err_scale_circle++;
+			if (trans->scaleX == 1.0 && (circle->parameter[2] <= 0 ||
+					fabs (angle) < GERBV_PRECISION_ANGLE_RAD))
+				break;
+			aper = gerbv_image_duplicate_aperture (destImage->aperture[newNet->aperture]);
+			for (int i = 0; i < 3; i++)
+				aper->parameter[i] *= trans->scaleX;
+			if (aper->parameter[2] > 0 && fabs (angle) >= GERBV_PRECISION_ANGLE_RAD) {
+				if (fabs (fabs (angle) - M_PI_2) < GERBV_PRECISION_ANGLE_RAD) {
+					double t = aper->parameter[1];
+					aper->parameter[1] = aper->parameter[2];
+					aper->parameter[2] = t;
+				} else {
+					rotate_flash_as_macro (aper, RAD2DEG (angle));
+				}
 			}
 			break;
+		}
 
 		case GERBV_APTYPE_RECTANGLE:
-		case GERBV_APTYPE_OVAL:
+		case GERBV_APTYPE_OVAL: {
+			double angle = remainder (trans->rotation, M_PI);
 			if (trans->scaleX == 1.0 && trans->scaleY == 1.0
-			&&  fabs(fabs(trans->rotation) - M_PI)
-						< GERBV_PRECISION_ANGLE_RAD)
+					&& fabs (angle) < GERBV_PRECISION_ANGLE_RAD)
 				break;
 
 			aper = gerbv_image_duplicate_aperture (
 					destImage->aperture[newNet->aperture]);
 			aper->parameter[0] *= trans->scaleX;
 			aper->parameter[1] *= trans->scaleY;
+			if (aper->parameter[2] > 0) {
+				if (aper->parameter[3] > 0) {
+					aper->parameter[2] *= trans->scaleX;
+					aper->parameter[3] *= trans->scaleY;
+				} else if (trans->scaleX == trans->scaleY) {
+					aper->parameter[2] *= trans->scaleX;
+				} else {
+					err_scale_circle++;
+				}
+			}
 
-			if (fabs(fabs(trans->rotation) - M_PI_2)
-						< GERBV_PRECISION_ANGLE_RAD
-			||  fabs(fabs(trans->rotation) - (M_PI+M_PI_2))
-						< GERBV_PRECISION_ANGLE_RAD) {
+			if (fabs (fabs (angle) - M_PI_2) < GERBV_PRECISION_ANGLE_RAD) {
 				double t = aper->parameter[0];
 				aper->parameter[0] = aper->parameter[1];
 				aper->parameter[1] = t;
-			} else {
-				if (aper_type == GERBV_APTYPE_RECTANGLE)
-					err_rotate_rect++;	/* TODO: make line21 macro */
-				else
-					err_rotate_oval++;
-
-				break;
+				if (aper->parameter[3] > 0) {
+					t = aper->parameter[2];
+					aper->parameter[2] = aper->parameter[3];
+					aper->parameter[3] = t;
+				}
+			} else if (fabs (angle) >= GERBV_PRECISION_ANGLE_RAD) {
+				rotate_flash_as_macro (aper, RAD2DEG (angle));
 			}
-
-			trans_apers[newNet->aperture] = ++aper_last_id;
-			destImage->aperture[aper_last_id] = aper;
-			newNet->aperture = aper_last_id;
-
 			break;
+		}
 
 		case GERBV_APTYPE_MACRO:
 			aper = gerbv_image_duplicate_aperture (
@@ -828,24 +1079,40 @@ selection_add_item (&screen.selectionInfo, &sItem);
 					err_unknown_macro_aperture++;
 				}
 			}
-
-			trans_apers[newNet->aperture] = ++aper_last_id;
-			destImage->aperture[aper_last_id] = aper;
-			newNet->aperture = aper_last_id;
-
 			break;
 		default:
 			err_unknown_aperture++;
 		}
+
+		if (aper) {
+			if (aper_last_id >= APERTURE_MAX - 1) {
+				err_no_free_aperture++;
+				trans_apers[newNet->aperture] = newNet->aperture;
+				while (aper->simplified) {
+					sam = aper->simplified;
+					aper->simplified = sam->next;
+					g_free (sam);
+				}
+				g_free (aper);
+				continue;
+			}
+			trans_apers[newNet->aperture] = ++aper_last_id;
+			destImage->aperture[aper_last_id] = aper;
+			newNet->aperture = aper_last_id;
+		}
 	}
 
-	if (err_rotate_rect)
-		GERB_COMPILE_ERROR(ngettext(
-			"Can't rotate %u rectangular aperture to %.2f "
-			"degrees (non 90 multiply)!",
-			"Can't rotate %u rectangular apertures to %.2f "
-			"degrees (non 90 multiply)!", err_rotate_rect),
-			err_rotate_rect, RAD2DEG(trans->rotation));
+	if (err_no_free_aperture)
+		GERB_COMPILE_ERROR (ngettext (
+			"No free aperture for %u transformed aperture!",
+			"No free aperture for %u transformed apertures!",
+			err_no_free_aperture), err_no_free_aperture);
+
+	if (err_rotate_draw)
+		GERB_COMPILE_ERROR (ngettext (
+			"Can't rotate %u non-circular draw to %.2f degrees!",
+			"Can't rotate %u non-circular draws to %.2f degrees!",
+			err_rotate_draw), err_rotate_draw, RAD2DEG (trans->rotation));
 
 	if (err_scale_line_macro)
 		GERB_COMPILE_ERROR(ngettext(
@@ -863,21 +1130,13 @@ selection_add_item (&screen.selectionInfo, &sItem);
 		GERB_COMPILE_ERROR(ngettext(
 			"Can't scale %u thermal macro!",
 			"Can't scale %u thermal macros!",
-			err_scale_poly_macro), err_scale_poly_macro);
+			err_scale_thermo_macro), err_scale_thermo_macro);
 
 	if (err_scale_moire_macro)
 		GERB_COMPILE_ERROR(ngettext(
 			"Can't scale %u moire macro!",
 			"Can't scale %u moire macros!",
-			err_scale_poly_macro), err_scale_poly_macro);
-
-	if (err_rotate_oval)
-		GERB_COMPILE_ERROR(ngettext(
-			"Can't rotate %u oval aperture to %.2f "
-			"degrees (non 90 multiply)!",
-			"Can't rotate %u oval apertures to %.2f "
-			"degrees (non 90 multiply)!", err_rotate_oval),
-			err_rotate_oval, RAD2DEG(trans->rotation));
+			err_scale_moire_macro), err_scale_moire_macro);
 
 	if (err_scale_circle)
 		GERB_COMPILE_ERROR(ngettext(
@@ -899,6 +1158,10 @@ selection_add_item (&screen.selectionInfo, &sItem);
 				err_unknown_macro_aperture);
 
 	g_free (trans_apers);
+	return !(err_no_free_aperture || err_rotate_draw || err_scale_circle
+			|| err_scale_line_macro || err_scale_poly_macro
+			|| err_scale_thermo_macro || err_scale_moire_macro
+			|| err_unknown_aperture || err_unknown_macro_aperture);
 }
 
 gint
@@ -937,11 +1200,40 @@ gerbv_image_find_unused_aperture_number (int startIndex, gerbv_image_t *image){
     return -1;
 }
 
+/* An export must not proceed with missing or incorrectly transformed nets. */
+static gboolean
+copy_apertures (gerbv_image_t *source, gerbv_image_t *dest, GArray *table, gboolean merge)
+{
+	int next = APERTURE_MIN;
+	for (int i = 0; i < APERTURE_MAX; i++) {
+		gerbv_aperture_t *aperture = source->aperture[i];
+		if (!aperture)
+			continue;
+		/* Block nets are owned by the source and cannot be shallow-copied. */
+		if (aperture->type == GERBV_APTYPE_BLOCK) {
+			GERB_COMPILE_ERROR (_("Exporting block apertures is not supported!"));
+			return FALSE;
+		}
+		int id = merge ? gerbv_image_find_existing_aperture_match (aperture, dest) : 0;
+		if (!id) {
+			id = gerbv_image_find_unused_aperture_number (next, dest);
+			if (id < 0) {
+				GERB_COMPILE_ERROR (_("No free aperture for image export!"));
+				return FALSE;
+			}
+			dest->aperture[id] = gerbv_image_duplicate_aperture (aperture);
+			next = id + 1;
+		}
+		gerb_translation_entry_t entry = {i, id};
+		g_array_append_val (table, entry);
+	}
+	return TRUE;
+}
+
 gerbv_image_t *
 gerbv_image_duplicate_image (gerbv_image_t *sourceImage, gerbv_user_transformation_t *transform) {
     gerbv_image_t *newImage = gerbv_create_image(NULL, sourceImage->info->type);
-    int i;
-    int lastUsedApertureNumber = APERTURE_MIN - 1;
+    gboolean ok;
     GArray *apertureNumberTable = g_array_new(FALSE,FALSE,sizeof(gerb_translation_entry_t));
     
     newImage->layertype = sourceImage->layertype;
@@ -963,58 +1255,26 @@ gerbv_image_duplicate_image (gerbv_image_t *sourceImage, gerbv_user_transformati
     newImage->info->attr_list = gerbv_attribute_dup (sourceImage->info->attr_list,
     		 sourceImage->info->n_attr);
     
-    /* copy apertures over, compressing all the numbers down for a cleaner output, and
-       moving and apertures less than 10 up to the correct range */
-    for (i = 0; i < APERTURE_MAX; i++) {
-	if (sourceImage->aperture[i] != NULL) {
-	  gerbv_aperture_t *newAperture = gerbv_image_duplicate_aperture (sourceImage->aperture[i]);
-
-	  lastUsedApertureNumber = gerbv_image_find_unused_aperture_number (lastUsedApertureNumber + 1, newImage);
-	  /* store the aperture numbers (new and old) in the translation table */
-	  gerb_translation_entry_t translationEntry={i,lastUsedApertureNumber};
-	  g_array_append_val (apertureNumberTable,translationEntry);
-
-	  newImage->aperture[lastUsedApertureNumber] = newAperture;
-	}
-    }
-    
-    /* step through all nets and create new layers and states on the fly, since
-       we really don't have any other way to figure out where states and layers are used */
-    gerbv_image_copy_all_nets (sourceImage, newImage, newImage->layers, newImage->states, NULL, transform, apertureNumberTable);
+    ok = copy_apertures (sourceImage, newImage, apertureNumberTable, FALSE)
+        && gerbv_image_copy_all_nets (sourceImage, newImage, newImage->layers,
+                newImage->states, NULL, transform, apertureNumberTable);
     g_array_free (apertureNumberTable, TRUE);
+    if (!ok) {
+        gerbv_destroy_image (newImage);
+        return NULL;
+    }
     return newImage;
 }
 
 void
 gerbv_image_copy_image (gerbv_image_t *sourceImage, gerbv_user_transformation_t *transform, gerbv_image_t *destinationImage) {
-    int lastUsedApertureNumber = APERTURE_MIN - 1;
-    int i;
-    GArray *apertureNumberTable = g_array_new(FALSE,FALSE,sizeof(gerb_translation_entry_t));
-    
-    /* copy apertures over */
-    for (i = 0; i < APERTURE_MAX; i++) {
-	if (sourceImage->aperture[i] != NULL) {
-	  gint existingAperture = gerbv_image_find_existing_aperture_match (sourceImage->aperture[i], destinationImage);
-	  
-	  /* if we already have an existing aperture in the destination image that matches what
-	     we want, just use it instead */
-	  if (existingAperture > 0) {
-	  	gerb_translation_entry_t translationEntry={i,existingAperture};
-	 	g_array_append_val (apertureNumberTable,translationEntry);
-	  }
-	  /* else, create a new aperture and put it in the destination image */
-	  else {
-	  	gerbv_aperture_t *newAperture = gerbv_image_duplicate_aperture (sourceImage->aperture[i]);
-	  
-	  	lastUsedApertureNumber = gerbv_image_find_unused_aperture_number (lastUsedApertureNumber + 1, destinationImage);
-	  	/* store the aperture numbers (new and old) in the translation table */
-	  	gerb_translation_entry_t translationEntry={i,lastUsedApertureNumber};
-	  	g_array_append_val (apertureNumberTable,translationEntry);
+    gerbv_image_copy_image_checked (sourceImage, transform, destinationImage);
+}
 
-	  	destinationImage->aperture[lastUsedApertureNumber] = newAperture;
-	  }
-	}
-    }
+gboolean
+gerbv_image_copy_image_checked (gerbv_image_t *sourceImage, gerbv_user_transformation_t *transform,
+                                gerbv_image_t *destinationImage) {
+    GArray *apertureNumberTable = g_array_new (FALSE, FALSE, sizeof (gerb_translation_entry_t));
     /* find the last layer, state, and net in the linked chains */
     gerbv_netstate_t *lastState;
     gerbv_layer_t *lastLayer;
@@ -1025,8 +1285,11 @@ gerbv_image_copy_image (gerbv_image_t *sourceImage, gerbv_user_transformation_t 
     for (lastNet = destinationImage->netlist; lastNet->next; lastNet=lastNet->next){}
     
     /* and then copy them all to the destination image, using the aperture translation table we just built */
-    gerbv_image_copy_all_nets (sourceImage, destinationImage, lastLayer, lastState, lastNet, transform, apertureNumberTable);
+    gboolean ok = copy_apertures (sourceImage, destinationImage, apertureNumberTable, TRUE)
+        && gerbv_image_copy_all_nets (sourceImage, destinationImage, lastLayer, lastState,
+                lastNet, transform, apertureNumberTable);
     g_array_free (apertureNumberTable, TRUE);
+    return ok;
 }
 
 void

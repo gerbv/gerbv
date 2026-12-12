@@ -60,6 +60,14 @@ typedef enum {
 
 gerb_verify_error_t gerbv_image_verify(gerbv_image_t const* image);
 
+/* Outline of a segment swept by a rectangular aperture, in drawing order. */
+int gerbv_rect_draw_vertices (const gerbv_net_t *net, const gerbv_aperture_t *aperture,
+                              double vertices[6][2]);
+
+/* On failure the destination may be incomplete and must be discarded. */
+gboolean gerbv_image_copy_image_checked (gerbv_image_t *source, gerbv_user_transformation_t *transform,
+                                        gerbv_image_t *destination);
+
 /* Dumps a written version of image to stdout */
 void gerbv_image_dump(gerbv_image_t const* image);
 

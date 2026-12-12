@@ -113,16 +113,20 @@ gerbv_export_geda_pcb_file_from_image(const gchar *file_name,
 	double thick, len;
 	FILE *fd;
 
+	/* Duplicate the image, cleaning it in the process */
+	img = gerbv_image_duplicate_image(input_img, trans);
+	if (!img)
+		return FALSE;
+
 	if ((fd = g_fopen(file_name, "w")) == NULL) {
 		GERB_MESSAGE(_("Can't open file for writing: %s"), file_name);
+		gerbv_destroy_image (img);
 		return FALSE;
 	}
 
 	/* Output decimals as dots for all locales */
 	setlocale(LC_NUMERIC, "C");
 
-	/* Duplicate the image, cleaning it in the process */
-	img = gerbv_image_duplicate_image(input_img, trans);
 
 	/* Header */
 	fputs("# Generated with gerbv\n\n", fd);

@@ -174,6 +174,9 @@ Otherwise the (persistent) accelerators are broken. One workaround would be to l
 #define ACCEL_TOOLS_MEASURE_PATH		ACCEL_TOOLS "/Measure Tool"
 #define ACCEL_TOOLS_MEASURE_KEY			GDK_4
 #define ACCEL_TOOLS_MEASURE_MOD			(GdkModifierType) 0
+#define ACCEL_TOOLS_MOVE_LAYER_PATH		ACCEL_TOOLS "/Move Layer Tool"
+#define ACCEL_TOOLS_MOVE_LAYER_KEY		GDK_5
+#define ACCEL_TOOLS_MOVE_LAYER_MOD		(GdkModifierType) 0
 
 #define ACCEL_HELP				ACCEL_ROOT "help"
 

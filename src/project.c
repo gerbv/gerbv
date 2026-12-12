@@ -455,15 +455,14 @@ init_paths (char *argv0)
   else
     {
       char *path, *p, *tmps;
-      struct stat sb;
-      int r;
-      
-      tmps = getenv ("PATH");
-      
-      if (tmps != NULL)
+      const char *env_path;
+
+      env_path = g_getenv ("PATH");
+
+      if (env_path != NULL)
         {
-          path = strdup (tmps);
-	  
+          path = strdup (env_path);
+
           /* search through the font path for a font file */
           for (p = strtok (path, GERBV_PATH_DELIMETER); p && *p;
                p = strtok (NULL, GERBV_PATH_DELIMETER))
@@ -475,8 +474,7 @@ init_paths (char *argv0)
                   exit (1);
                 }
               sprintf (tmps, "%s%s%s", p, GERBV_DIR_SEPARATOR_S, argv0);
-              r = stat (tmps, &sb);
-              if (r == 0)
+              if (g_file_test (tmps, G_FILE_TEST_EXISTS))
                 {
 		  DPRINTF("Found it:  \"%s\"\n", tmps);
                   bindir = lrealpath (tmps);
@@ -938,7 +936,6 @@ project_is_gerbv_project(const char *filename, gboolean *ret)
 project_list_t *
 read_project_file(char const* filename)
 {
-    struct stat stat_info;
     scheme *sc;
     FILE *fd;
     /* always let the environment variable win so one can force
@@ -980,7 +977,7 @@ read_project_file(char const* filename)
     current_file_version =
 		version_str_to_int(GERBV_DEFAULT_PROJECT_FILE_VERSION);
 
-    if (stat(filename, &stat_info) || !S_ISREG(stat_info.st_mode)) {
+    if (!g_file_test (filename, G_FILE_TEST_IS_REGULAR)) {
 	GERB_MESSAGE(_("Failed to read %s"), filename);
 
 	return NULL;
@@ -1116,7 +1113,7 @@ write_project_file(gerbv_project_t *gerbvProject, char const* filename, project_
 			p->translate_x, p->translate_y);
 	    }
 	    if (fabs(p->rotation) > GERBV_PRECISION_ANGLE_RAD) {
-		fprintf(fd, "\t(cons 'rotation #(%f))\n", p->rotation);
+		fprintf(fd, "\t(cons 'rotation #(%.15f))\n", p->rotation);
 	    }
 	    if ((fabs(p->scale_x - 1.0) > min_val)
 		    || (fabs(p->scale_y - 1.0) > min_val)) {

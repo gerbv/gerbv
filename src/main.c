@@ -27,6 +27,7 @@
 */
 
 #include "gerbv.h"
+#include "gerb_image.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -500,7 +501,7 @@ main(int argc, char *argv[])
 	   userSuppliedWidth=0, userSuppliedHeight=0,
 	   userSuppliedBorder = GERBV_DEFAULT_BORDER_COEFF;
 
-    gerbv_image_t *exportImage;
+    gerbv_image_t *exportImage = NULL;
 
     enum exp_type {
 	EXP_TYPE_NONE = -1,
@@ -560,18 +561,10 @@ main(int argc, char *argv[])
     attach_console_for_win();
 
 #ifdef WIN32
-    /* Convert argv from system codepage to UTF-8 for GLib functions.
-     * The original argv[i] pointers (owned by the C runtime) are
-     * intentionally overwritten and leaked — the converted strings
-     * must live for the entire process lifetime, and argv is not
-     * freed by the caller.  This block only runs on Windows, so it
-     * will not appear in Linux Valgrind runs. */
-    for (i = 0; i < argc; i++) {
-        gchar *utf8_arg = g_locale_to_utf8(argv[i], -1, NULL, NULL, NULL);
-        if (utf8_arg) {
-            argv[i] = utf8_arg;
-        }
-    }
+    /* Read the Unicode command line directly. The CRT's narrow argv can
+     * already have lost characters in the executable or project path. */
+    argv = g_win32_get_command_line ();
+    argc = g_strv_length (argv);
 #endif
 
     /*
@@ -862,7 +855,7 @@ main(int argc, char *argv[])
 		perror(_("Rotate"));
 		exit(1);
 	    }
-	    if (*rest) {
+	    if (rest == optarg || *rest || !isfinite (initial_rotation)) {
 		fprintf(stderr, _("Failed parsing rotate value\n"));
 		exit(1);
 	    }
@@ -1220,48 +1213,80 @@ main(int argc, char *argv[])
 	case EXP_TYPE_RS274X:
 	case EXP_TYPE_DRILL:
 	case EXP_TYPE_IDRILL:
-	case EXP_TYPE_DXF:
-	    if (!mainProject->file[0]->image) {
+	case EXP_TYPE_DXF: {
+	    gboolean ok = FALSE;
+	    if (!mainProject->file[0] || !mainProject->file[0]->image) {
 		fprintf(stderr, _("A valid file was not loaded.\n"));
 		if (logFile)
 		    fclose(logFile);
 		exit(1);
 	    }
 
-	    exportImage = gerbv_image_duplicate_image(
-			    mainProject->file[0]->image,
-			    &mainDefaultTransformations[0]);
-
-	    /* If more than one file, merge them before exporting */
-	    for (i = mainProject->last_loaded; i > 0; i--) {
-		if (mainProject->file[i])
-			gerbv_image_copy_image(mainProject->file[i]->image,
-				&mainDefaultTransformations[i], exportImage);
+	    /* Preserve the existing merge order (0, last, ..., 1). Apply -T
+	     * before each layer's project transform, including any -r override. */
+	    ok = TRUE;
+	    for (int n = 0; ok && n <= mainProject->last_loaded; n++) {
+		i = n == 0 ? 0 : mainProject->last_loaded - n + 1;
+		gerbv_fileinfo_t *file = mainProject->file[i];
+		if (file) {
+		    gerbv_image_t *temp = NULL, *source = file->image;
+		    if (i < NUMBER_OF_DEFAULT_TRANSFORMATIONS) {
+			gerbv_user_transformation_t *t = &mainDefaultTransformations[i];
+			if (t->translateX || t->translateY || t->rotation) {
+			    temp = gerbv_image_duplicate_image (source, t);
+			    if (!temp) {
+				ok = FALSE;
+				break;
+			    }
+			    source = temp;
+			}
+		    }
+		    if (!exportImage) {
+			exportImage = gerbv_image_duplicate_image (source, &file->transform);
+			if (!exportImage)
+			    ok = FALSE;
+		    } else if (!gerbv_image_copy_image_checked (source, &file->transform, exportImage)) {
+			ok = FALSE;
+		    }
+		    if (temp)
+			gerbv_destroy_image (temp);
+		}
 	    }
 
-	    switch (exportType) {
-	    case EXP_TYPE_RS274X:
-		gerbv_export_rs274x_file_from_image(exportFilename,
-			exportImage, &mainProject->file[0]->transform);
-		break;
-	    case EXP_TYPE_DRILL:
-		gerbv_export_drill_file_from_image(exportFilename,
-			exportImage, &mainProject->file[0]->transform);
-		break;
-	    case EXP_TYPE_IDRILL:
-		gerbv_export_isel_drill_file_from_image (exportFilename,
-			exportImage, &mainProject->file[0]->transform);
-		break;
-	    case EXP_TYPE_DXF:
-		gerbv_export_dxf_file_from_image(exportFilename,
-			exportImage, &mainProject->file[0]->transform);
-		break;
-	    default:
-		break;
+	    if (ok && exportImage) {
+		switch (exportType) {
+		case EXP_TYPE_RS274X:
+		    ok = gerbv_export_rs274x_file_from_image(exportFilename,
+			    exportImage, NULL);
+		    break;
+		case EXP_TYPE_DRILL:
+		    ok = gerbv_export_drill_file_from_image(exportFilename,
+			    exportImage, NULL);
+		    break;
+		case EXP_TYPE_IDRILL:
+		    ok = gerbv_export_isel_drill_file_from_image (exportFilename,
+			    exportImage, NULL);
+		    break;
+		case EXP_TYPE_DXF:
+		    ok = gerbv_export_dxf_file_from_image(exportFilename,
+			    exportImage, NULL);
+		    break;
+		default:
+		    break;
+		}
+	    } else {
+		ok = FALSE;
 	    }
 
-	    gerbv_destroy_image (exportImage);
+	    if (exportImage)
+		gerbv_destroy_image (exportImage);
+	    if (!ok) {
+		if (logFile)
+		    fclose (logFile);
+		exit (1);
+	    }
 	    break;
+	}
 	default:
 	    fprintf(stderr, _("A valid file was not loaded.\n"));
 	    if (logFile)

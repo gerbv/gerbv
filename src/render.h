@@ -55,6 +55,10 @@ render_draw_measure_distance(void);
 
 
 void render_refresh_rendered_image_on_screen (void);
+void render_refresh_layer (gerbv_fileinfo_t *file);
+void render_clear_drag_cache (void);
+void render_schedule_drag_cache (void);
+void render_gdk_drag (GdkDrawable *target);
 
 void
 render_remove_selected_objects_belonging_to_layer (
