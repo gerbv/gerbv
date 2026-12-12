@@ -27,6 +27,7 @@
 */
 
 #include "gerbv.h"
+#include "gerb_image.h"
 #include "drill.h"
 
 #if !defined(WIN32) && !defined(QUARTZ)
@@ -419,7 +420,6 @@ callbacks_save_layer_activate                       (GtkMenuItem     *menuitem,
 				  NULL,
 				  FALSE,
 				  NULL);
-      mainProject->file[index]->layer_dirty = FALSE;
       callbacks_update_layer_tree();
       return;
     }
@@ -483,8 +483,12 @@ gerbv_image_t *merge_images (int type)
 			thisTransform = &identityTransform;
 		if (0 == i)
 			out = gerbv_image_duplicate_image(images[i].image, thisTransform);
-		else
-			gerbv_image_copy_image(images[i].image, thisTransform, out);
+		else if (!gerbv_image_copy_image_checked (images[i].image, thisTransform, out)) {
+			gerbv_destroy_image (out);
+			out = NULL;
+		}
+		if (!out)
+			break;
 	}
 err:
 	g_free(images);
@@ -865,8 +869,9 @@ callbacks_generic_save_activate (GtkMenuItem     *menuitem,
 
 		break;
 	case  CALLBACKS_SAVE_LAYER_AS:
-		gerbv_save_layer_from_index (mainProject,
-				file_index, new_file_name);
+		if (!gerbv_save_layer_from_index (mainProject,
+				file_index, new_file_name))
+			break;
 
 		/* Rename the file path in the index, so future saves will
 		 * reference the new file path */
@@ -1092,11 +1097,16 @@ callbacks_toggle_layer_visibility_activate (GtkMenuItem *menuitem, gpointer user
 	}
 }
 
+static void cancel_layer_drag (gboolean refresh);
+static void set_move_layer_status_hint (void);
+
 /* --------------------------------------------------------- */
 void
 callbacks_zoom_in_activate                    (GtkMenuItem     *menuitem,
                                         gpointer         user_data)
 {
+	if (screen.state == IN_LAYER_DRAG)
+		return;
 	render_zoom_display (ZOOM_IN, 0, 0, 0);
 }
 
@@ -1105,6 +1115,8 @@ void
 callbacks_zoom_out_activate                   (GtkMenuItem     *menuitem,
                                         gpointer         user_data)
 {
+	if (screen.state == IN_LAYER_DRAG)
+		return;
 	render_zoom_display (ZOOM_OUT, 0, 0, 0);
 }
 
@@ -1113,6 +1125,8 @@ void
 callbacks_fit_to_window_activate              (GtkMenuItem     *menuitem,
                                         gpointer         user_data)
 {
+	if (screen.state == IN_LAYER_DRAG)
+		return;
 	gerbv_render_zoom_to_fit_display (mainProject, &screenRenderInfo);
 	render_refresh_rendered_image_on_screen();
 }
@@ -2259,6 +2273,7 @@ callbacks_switch_to_normal_tool_cursor (gint toolNumber)
 		gdk_window_set_cursor(drawing_area_window, GERBV_DEF_CURSOR);
 		break;
 	case PAN:
+	case MOVE_LAYER:
 		cursor = gdk_cursor_new(GDK_FLEUR);
 		gdk_window_set_cursor(drawing_area_window, cursor);
 		gdk_cursor_destroy(cursor);
@@ -2308,11 +2323,14 @@ callbacks_change_tool (GtkButton *button, gpointer   user_data) {
 	/* make sure se don't get caught in endless recursion here */
 	if (screen.win.updatingTools)
 		return;
+	cancel_layer_drag (TRUE);
+	render_clear_drag_cache ();
 	screen.win.updatingTools = TRUE;
 	gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonPointer), FALSE);
 	gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonPan), FALSE);
 	gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonZoom), FALSE);
 	gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonMeasure), FALSE);
+	gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonMoveLayer), FALSE);
 	switch (toolNumber) {
 		case POINTER:
 			gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonPointer), TRUE);
@@ -2338,6 +2356,14 @@ callbacks_change_tool (GtkButton *button, gpointer   user_data) {
 			utf8_strncpy(screen.statusbar.diststr,
 				_("Click and drag to zoom in. Shift+click to zoom out."),
 				MAX_DISTLEN);
+			break;
+
+		case MOVE_LAYER:
+			gtk_toggle_tool_button_set_active (GTK_TOGGLE_TOOL_BUTTON (screen.win.toolButtonMoveLayer), TRUE);
+			screen.tool = MOVE_LAYER;
+			screen.state = NORMAL;
+			render_schedule_drag_cache ();
+			set_move_layer_status_hint ();
 			break;
 
 		case MEASURE:
@@ -3240,6 +3266,8 @@ gboolean
 callbacks_drawingarea_configure_event (GtkWidget *widget, GdkEventConfigure *event)
 {
 	GdkDrawable *drawable = widget->window;
+
+	cancel_layer_drag (FALSE);
 	
 	gdk_drawable_get_size (drawable, &screenRenderInfo.displayWidth, &screenRenderInfo.displayHeight);
 
@@ -3285,7 +3313,15 @@ callbacks_drawingarea_configure_event (GtkWidget *widget, GdkEventConfigure *eve
 gboolean
 callbacks_drawingarea_expose_event (GtkWidget *widget, GdkEventExpose *event)
 {
+	/* The selected layer may have changed since the motion was queued. */
+	if (screen.state == IN_LAYER_DRAG && callbacks_active_visible_layer () != screen.drag_layer)
+		cancel_layer_drag (FALSE);
+
 	if (screenRenderInfo.renderType <= GERBV_RENDER_TYPE_GDK_XOR) {
+		if (screen.state == IN_LAYER_DRAG && (screen.drag_off_x || screen.drag_off_y)) {
+			render_gdk_drag (widget->window);
+			return FALSE;
+		}
 		GdkPixmap *new_pixmap;
 		GdkGC *gc = gdk_gc_new(widget->window);
 
@@ -3469,6 +3505,110 @@ update_selected_object_message (gboolean userTriedToSelect)
 }
 			
 /* --------------------------------------------------------- */
+gerbv_fileinfo_t *
+callbacks_active_visible_layer (void)
+{
+	int index = callbacks_get_selected_row_index ();
+	if (index < 0 || index > mainProject->last_loaded)
+		return NULL;
+	gerbv_fileinfo_t *file = mainProject->file[index];
+	return file && file->isVisible ? file : NULL;
+}
+
+static void
+set_move_layer_status_hint (void)
+{
+	utf8_strncpy (screen.statusbar.diststr,
+		_("Drag to move the active visible layer. Escape cancels. Middle drag pans."),
+		MAX_DISTLEN);
+}
+
+static void
+update_layer_drag_status (double dx, double dy)
+{
+	switch (screen.unit) {
+	case GERBV_MILS:
+		utf8_snprintf (screen.statusbar.diststr, MAX_DISTLEN,
+			_("Move layer: dX = %.2f mil, dY = %.2f mil"),
+			COORD2MILS (dx), COORD2MILS (dy));
+		break;
+	case GERBV_MMS:
+		utf8_snprintf (screen.statusbar.diststr, MAX_DISTLEN,
+			_("Move layer: dX = %.3f mm, dY = %.3f mm"),
+			COORD2MMS (dx), COORD2MMS (dy));
+		break;
+	default:
+		utf8_snprintf (screen.statusbar.diststr, MAX_DISTLEN,
+			_("Move layer: dX = %.4f in, dY = %.4f in"),
+			COORD2INS (dx), COORD2INS (dy));
+		break;
+	}
+	/* The coordinate update publishes both status labels together. */
+}
+
+static void
+cancel_layer_drag (gboolean refresh)
+{
+	if (screen.state != IN_LAYER_DRAG)
+		return;
+	screen.state = NORMAL;
+	screen.drag_layer = NULL;
+	screen.drag_off_x = screen.drag_off_y = 0;
+	render_clear_drag_cache ();
+	if (screen.tool == MOVE_LAYER) {
+		set_move_layer_status_hint ();
+		callbacks_update_statusbar ();
+	}
+	/* The normal backing store was never touched by the preview. */
+	if (refresh) {
+		render_schedule_drag_cache ();
+		gtk_widget_queue_draw (screen.drawing_area);
+	}
+}
+
+static void
+update_layer_drag (int x, int y, gboolean commit)
+{
+	int dx_px = x - screen.start_x;
+	int dy_px = y - screen.start_y;
+	if (!commit && dx_px == screen.drag_off_x && dy_px == screen.drag_off_y)
+		return;
+
+	double dx = dx_px / screenRenderInfo.scaleFactorX;
+	double dy = -dy_px / screenRenderInfo.scaleFactorY;
+	if (commit) {
+		/* Use the release position even if GTK skipped the last frame. */
+		gerbv_fileinfo_t *file = callbacks_active_visible_layer ();
+		if (!file || file != screen.drag_layer) {
+			cancel_layer_drag (TRUE);
+			return;
+		}
+		cancel_layer_drag (TRUE);
+		if (dx_px || dy_px) {
+			file->transform.translateX += dx;
+			file->transform.translateY += dy;
+			render_refresh_layer (file);
+			callbacks_update_layer_tree ();
+			callbacks_update_scrollbar_limits ();
+		}
+		return;
+	}
+
+	/* GTK coalesces invalidations. Only expose paints the latest position. */
+	screen.drag_off_x = dx_px;
+	screen.drag_off_y = dy_px;
+	update_layer_drag_status (dx, dy);
+	gtk_widget_queue_draw (screen.drawing_area);
+}
+
+gboolean
+callbacks_drawingarea_grab_broken (GtkWidget *widget, GdkEventGrabBroken *event)
+{
+	if (!event->keyboard && screen.state == IN_LAYER_DRAG)
+		cancel_layer_drag (TRUE);
+	return FALSE;
+}
+
 gboolean
 callbacks_drawingarea_motion_notify_event (GtkWidget *widget, GdkEventMotion *event)
 {
@@ -3484,6 +3624,11 @@ callbacks_drawingarea_motion_notify_event (GtkWidget *widget, GdkEventMotion *ev
 	}
 
 	switch (screen.state) {
+		case IN_LAYER_DRAG:
+			screen.last_x = x;
+			screen.last_y = y;
+			update_layer_drag (x, y, FALSE);
+			break;
 		case IN_MOVE: {
 		    if (screen.last_x != 0 || screen.last_y != 0) {
 			/* Move pixmap to get a snappier feel of movement */
@@ -3543,9 +3688,33 @@ callbacks_drawingarea_button_press_event (GtkWidget *widget, GdkEventButton *eve
 	GdkWindow *drawing_area_window = screen.drawing_area->window;
 	GdkCursor *cursor;
 	
+	if (screen.state == IN_LAYER_DRAG)
+		return TRUE;
+
 	switch (event->button) {
 		case 1 :
-			if (screen.tool == POINTER) {
+			if (screen.tool == MOVE_LAYER) {
+				screen.drag_layer = callbacks_active_visible_layer ();
+				if (!screen.drag_layer || screenRenderInfo.scaleFactorX <= 0
+						|| screenRenderInfo.scaleFactorY <= 0) {
+					int index = callbacks_get_selected_row_index ();
+					if (index >= 0 && index <= mainProject->last_loaded &&
+							mainProject->file[index] &&
+							!mainProject->file[index]->isVisible) {
+						utf8_strncpy (screen.statusbar.diststr,
+							_("Active layer is hidden. Make it visible to move."),
+							MAX_DISTLEN);
+						callbacks_update_statusbar ();
+					}
+					return TRUE;
+				}
+				screen.state = IN_LAYER_DRAG;
+				screen.start_x = event->x;
+				screen.start_y = event->y;
+				screen.drag_off_x = 0;
+				screen.drag_off_y = 0;
+			}
+			else if (screen.tool == POINTER) {
 				/* select */
 				/* selection will only work with cairo, so do nothing if it's
 				   not compiled */
@@ -3777,6 +3946,11 @@ callbacks_drawingarea_button_release_event (GtkWidget *widget, GdkEventButton *e
 		return TRUE;
 
 	switch (screen.state) {
+	case IN_LAYER_DRAG:
+		if (event->button != 1)
+			return TRUE;
+		update_layer_drag (event->x, event->y, TRUE);
+		break;
 	case IN_MOVE:
 		screen.off_x = 0;
 		screen.off_y = 0;
@@ -3851,6 +4025,10 @@ callbacks_window_key_press_event (GtkWidget *widget, GdkEventKey *event)
 {
 	switch (event->keyval) {
 	case GDK_Escape:
+		if (screen.state == IN_LAYER_DRAG) {
+			cancel_layer_drag (TRUE);
+			break;
+		}
 		if (screen.tool == POINTER) {
 			selection_clear (&screen.selectionInfo);
 			update_selected_object_message (FALSE);
@@ -3881,6 +4059,9 @@ callbacks_window_key_release_event (GtkWidget *widget, GdkEventKey *event)
 gboolean
 callbacks_window_scroll_event(GtkWidget *widget, GdkEventScroll *event)
 {
+	if (screen.state == IN_LAYER_DRAG)
+		return TRUE;
+
 	switch (event->direction) {
 		case GDK_SCROLL_UP:
 			render_zoom_display (ZOOM_IN_CMOUSE, 0, event->x, event->y);

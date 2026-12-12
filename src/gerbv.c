@@ -303,8 +303,9 @@ gerbv_save_layer_from_index(gerbv_project_t *gerbvProject, gint index, gchar *fi
 			}
 		}
 
-		gerbv_export_rs274x_file_from_image (filename,
-				file->image, trans);
+		if (!gerbv_export_rs274x_file_from_image (filename,
+				file->image, trans))
+			return FALSE;
 		break;
 
 	case GERBV_LAYERTYPE_DRILL:
@@ -317,8 +318,9 @@ gerbv_save_layer_from_index(gerbv_project_t *gerbvProject, gint index, gchar *fi
 			}
 		}
 
-		gerbv_export_drill_file_from_image (filename,
-				file->image, trans);
+		if (!gerbv_export_drill_file_from_image (filename,
+				file->image, trans))
+			return FALSE;
 		break;
 	default:
 		return FALSE;
@@ -758,18 +760,16 @@ gerbv_render_get_boundingbox(gerbv_project_t *gerbvProject, gerbv_render_size_t 
 			cairo_matrix_scale (&fullMatrix, scaleX, scaleY);
 			cairo_matrix_rotate (&fullMatrix, gerbvProject->file[i]->transform.rotation);	
 			
-			cairo_matrix_transform_point (&fullMatrix, &minX, &minY);
-			cairo_matrix_transform_point (&fullMatrix, &maxX, &maxY);
-			/* compare to both min and max, since a mirror transform may have made the "max"
-			    number smaller than the "min" */
-			x1 = MIN(x1, minX);
-			x1 = MIN(x1, maxX);
-			y1 = MIN(y1, minY);
-			y1 = MIN(y1, maxY);
-			x2 = MAX(x2, minX);
-			x2 = MAX(x2, maxX);
-			y2 = MAX(y2, minY);
-			y2 = MAX(y2, maxY);
+			/* At arbitrary angles the extrema can be on either diagonal. */
+			for (int corner = 0; corner < 4; corner++) {
+				double x = (corner & 1) ? maxX : minX;
+				double y = (corner & 2) ? maxY : minY;
+				cairo_matrix_transform_point (&fullMatrix, &x, &y);
+				x1 = MIN (x1, x);
+				y1 = MIN (y1, y);
+				x2 = MAX (x2, x);
+				y2 = MAX (y2, y);
+			}
 		}
 	}
 	boundingbox->left    = x1;
