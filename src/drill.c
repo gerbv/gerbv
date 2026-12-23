@@ -2232,7 +2232,7 @@ drill_parse_header_is_metric(gerb_file_t *fd, drill_state_t *state,
 
 		eat_line(fd);
 
-		if (state->autod) {
+		if (state->autod && state->number_format != FMT_USER) {
 		    state->number_format = FMT_0000_00;
 		    state->decimals = 2;
 		}
@@ -2257,7 +2257,7 @@ drill_parse_header_is_metric(gerb_file_t *fd, drill_state_t *state,
 	    {
 		int last_char = gerb_fgetc(fd);
 		if (last_char == '0') {
-		    if (state->autod) {
+		    if (state->autod && state->number_format != FMT_USER) {
 			state->number_format = FMT_000_000;
 			state->decimals = 3;
 		    }
@@ -2265,7 +2265,7 @@ drill_parse_header_is_metric(gerb_file_t *fd, drill_state_t *state,
 		    if (last_char != EOF) {
 			gerb_ungetc(fd);
 		    }
-		    if (state->autod) {
+		    if (state->autod && state->number_format != FMT_USER) {
 			state->number_format = FMT_000_00;
 			state->decimals = 2;
 		    }
