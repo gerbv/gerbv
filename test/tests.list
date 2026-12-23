@@ -249,6 +249,10 @@ test-drill-routed-circle | test-drill-routed-circle.exc
 # Excellon arc routing with A (radius) parameter
 test-drill-arc-radius | test-drill-arc-radius.exc
 
+# 31-digit numbers fill the buffer in read_double() (issue #508). The PNG is
+# the same with the bug, so this is also part of run_valgrind_tests.sh
+test-drill-31-digit-numbers | test-drill-31-digit-numbers.exc
+
 # Gerber X2 attribute commands (TF, TA, TO, TD) should be silently ignored
 test-gerber-x2-attributes | test-gerber-x2-attributes.gbx
 

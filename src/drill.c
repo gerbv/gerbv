@@ -2822,9 +2822,11 @@ read_double(gerb_file_t *fd, number_fmt_t fmt, gerbv_omit_zeros_t omit_zeros, in
 	      tmp2[i] = '0';
 	    }
 	    tmp2[i++] = '.';
-	    for ( ; i <= strlen(temp) ; i++) {
+	    /* Keep room for the terminating null character */
+	    for ( ; i <= strlen(temp) && i < sizeof(tmp2) - 1 ; i++) {
 	      tmp2[i] = temp[i-1];
 	    }
+	    tmp2[i] = 0;
 	    DPRINTF("%s():  After dealing with trailing zero suppression, convert \"%s\"\n", __FUNCTION__, tmp2);
 	    scale = 1.0;
 	    
