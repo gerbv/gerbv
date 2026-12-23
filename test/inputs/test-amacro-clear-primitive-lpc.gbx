@@ -1,0 +1,25 @@
+G04 Issue 491: aperture macro with a clear primitive (exposure 0), flashed*
+G04 with dark and with clear polarity. The two flashes on the left plate are*
+G04 clear: each must cut a square notch with a copper island left inside,*
+G04 without erasing anything else. The flash to the right is dark.*
+%FSLAX26Y26*%
+%MOIN*%
+%AMHOLED*
+21,1,0.6,0.6,0,0,0*
+21,0,0.2,0.2,0,0,0*
+%
+%ADD10R,2X2*%
+%ADD11HOLED*%
+%LPD*%
+D10*
+X0Y0D03*
+D11*
+X1500000Y500000D03*
+%LPC*%
+D11*
+X-500000Y500000D03*
+X500000Y-500000D03*
+%LPD*%
+D11*
+X1500000Y-500000D03*
+M02*
