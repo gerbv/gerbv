@@ -250,5 +250,8 @@ test-drill-arc-radius | test-drill-arc-radius.exc
 # Gerber X2 attribute commands (TF, TA, TO, TD) should be silently ignored
 test-gerber-x2-attributes | test-gerber-x2-attributes.gbx
 
+# Aperture numbers above 9998 must be rejected (issue #507)
+test-aperture-number-out-of-bounds | test-aperture-number-out-of-bounds.gbx
+
 # XNC files
 empty_xnc | empty.xnc

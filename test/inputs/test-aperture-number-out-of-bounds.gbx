@@ -1,0 +1,15 @@
+G04 Issue 507: aperture numbers above 9998 do not fit in the aperture array*
+G04 and must be rejected. D9999 used to overwrite the pointer stored after*
+G04 the array. The flashes must all be drawn with the small aperture D10.*
+%FSLAX26Y26*%
+%MOIN*%
+%ADD10R,0.2X0.2*%
+%ADD9999R,0.8X0.8*%
+D10*
+X0Y0D03*
+D9999*
+X1000000Y0D03*
+G54D9999*
+X0Y1000000D03*
+X1000000Y1000000D03*
+M02*
