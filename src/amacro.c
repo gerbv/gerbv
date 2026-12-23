@@ -30,6 +30,7 @@
 #include <string.h>
 #include <ctype.h>
 
+#include "common.h"
 #include "gerbv.h"
 #include "gerb_file.h"
 #include "amacro.h"
@@ -75,10 +76,32 @@ new_amacro(void)
 
 
 /*
- * Defines precedence of operators used in aperture macros
+ * Operations on the operator stack. The stack is used in the "shunting yard
+ * algorithm" to achieve precedence. An element is either the opcode of a
+ * binary operator or a negative marker (MATH_OP_*); markers never become
+ * instructions, see emit_math_op(). When the stack is full, MATH_OP_PUSH()
+ * drops the operator and raises math_op_overflow; parse_aperture_macro()
+ * reports the dropped operator and goes on.
+ */
+#define MATH_OP_STACK_SIZE 64
+#define MATH_OP_UMINUS (-1) /* unary minus; emits SUB after the operand */
+#define MATH_OP_LPAREN (-2) /* '('; stops popping until the matching ')' */
+#define MATH_OP_PUSH(val) do { \
+	if (math_op_idx < MATH_OP_STACK_SIZE) \
+	    math_op[math_op_idx++] = (val); \
+	else \
+	    math_op_overflow = 1; \
+    } while (0)
+#define MATH_OP_POP math_op[--math_op_idx]
+#define MATH_OP_TOP ((math_op_idx > 0)?math_op[math_op_idx - 1]:GERBV_OPCODE_NOP)
+#define MATH_OP_EMPTY (math_op_idx == 0)
+
+
+/*
+ * Defines the precedence of the operators used in aperture macros.
  */
 static int
-math_op_prec(gerbv_opcodes_t math_op)
+math_op_prec(int math_op)
 {
     switch (math_op) {
     case GERBV_OPCODE_ADD:
@@ -87,6 +110,8 @@ math_op_prec(gerbv_opcodes_t math_op)
     case GERBV_OPCODE_MUL:
     case GERBV_OPCODE_DIV:
 	return 2;
+    case MATH_OP_UMINUS:
+	return 3;
     default:
 	;
     }
@@ -96,16 +121,42 @@ math_op_prec(gerbv_opcodes_t math_op)
 
 
 /*
- * Operations on the operator stack. The operator stack is used in the
- * "shunting yard algorithm" to achive precedence.
- * Aperture macros has a very limited set of operators and matching precedence,
- * so it is solved by a small array and an index to that array.
+ * Appends the instruction evaluating operator math_op after ip and returns
+ * the new last instruction.
  */
-#define MATH_OP_STACK_SIZE 2
-#define MATH_OP_PUSH(val) math_op[math_op_idx++] = val
-#define MATH_OP_POP math_op[--math_op_idx]
-#define MATH_OP_TOP (math_op_idx > 0)?math_op[math_op_idx - 1]:GERBV_OPCODE_NOP
-#define MATH_OP_EMPTY (math_op_idx == 0)
+static gerbv_instruction_t *
+emit_math_op(gerbv_instruction_t *ip, int math_op)
+{
+    ip->next = new_instruction(); /* XXX Check return value */
+    ip = ip->next;
+    ip->opcode = (math_op == MATH_OP_UMINUS) ? GERBV_OPCODE_SUB
+					     : (gerbv_opcodes_t)math_op;
+    return ip;
+} /* emit_math_op */
+
+
+/*
+ * Emits all operators left on the stack at the end of an expression. A '('
+ * that was never closed is reported and dropped, so the expression is
+ * evaluated as if the bracket were closed here.
+ */
+static gerbv_instruction_t *
+flush_math_ops(gerbv_instruction_t *ip, int *math_op, int *math_op_idx,
+	       const char *amacro_name)
+{
+    while (*math_op_idx > 0) {
+	int op = math_op[--*math_op_idx];
+
+	if (op == MATH_OP_LPAREN) {
+	    GERB_COMPILE_ERROR(_("Unbalanced '(' in aperture macro %s; "
+				 "closed at the end of the expression"),
+			       amacro_name ? amacro_name : "");
+	    continue;
+	}
+	ip = emit_math_op(ip, op);
+    }
+    return ip;
+} /* flush_math_ops */
 
 
 /*
@@ -117,10 +168,10 @@ parse_aperture_macro(gerb_file_t *fd)
     gerbv_amacro_t *amacro;
     gerbv_instruction_t *ip = NULL;
     int primitive = 0, c, found_primitive = 0;
-    gerbv_opcodes_t math_op[MATH_OP_STACK_SIZE];
+    int math_op[MATH_OP_STACK_SIZE];
     int math_op_idx = 0;
-    int comma = 0; /* Just read an operator (one of '*+X/) */
-    int neg = 0; /* negative numbers succeding , */
+    int math_op_overflow = 0;
+    int operand_expected = 0; /* an operand comes next; a sign is unary */
     unsigned char continueLoop = 1;
     int equate = 0;
 
@@ -155,17 +206,13 @@ parse_aperture_macro(gerb_file_t *fd)
 		ip->opcode = GERBV_OPCODE_PPUSH;
 		amacro->nuf_push++;
 		ip->data.ival = gerb_fgetint(fd, NULL);
-		comma = 0;
+		operand_expected = 0;
 	    } else {
 		equate = gerb_fgetint(fd, NULL);
 	    }
 	    break;
 	case '*':
-	    while (!MATH_OP_EMPTY) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
+	    ip = flush_math_ops(ip, math_op, &math_op_idx, amacro->name);
 	    /*
 	     * Check is due to some gerber files has spurious empty lines.
 	     * (EagleCad of course).
@@ -188,64 +235,85 @@ parse_aperture_macro(gerb_file_t *fd)
 	case '=':
 	    if (equate) {
 		found_primitive = 1;
+		operand_expected = 1;
 	    }
 	    break;
 	case ',':
 	    if (!found_primitive) {
 		found_primitive = 1;
+		operand_expected = 1;
 		break;
 	    }
-	    while (!MATH_OP_EMPTY) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
-	    comma = 1;
+	    ip = flush_math_ops(ip, math_op, &math_op_idx, amacro->name);
+	    operand_expected = 1;
 	    break;
 	case '+':
+	    if (operand_expected)
+		break; /* unary plus: "+a" is "a" */
 	    while ((!MATH_OP_EMPTY) &&
-		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_ADD))) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
+		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_ADD)))
+		ip = emit_math_op(ip, MATH_OP_POP);
 	    MATH_OP_PUSH(GERBV_OPCODE_ADD);
-	    comma = 1;
+	    operand_expected = 1;
 	    break;
 	case '-':
-	    if (comma) {
-		neg = 1;
-		comma = 0;
+	    if (operand_expected) {
+		/*
+		 * The unary minus is compiled as "0 - a": emit PUSH 0 now
+		 * and SUB once the operand is complete.
+		 */
+		MATH_OP_PUSH(MATH_OP_UMINUS);
+		if (math_op_overflow)
+		    break; /* the '-' is dropped, so no 0 either */
+		ip->next = new_instruction(); /* XXX Check return value */
+		ip = ip->next;
+		ip->opcode = GERBV_OPCODE_PUSH;
+		ip->data.fval = 0.0;
+		amacro->nuf_push++;
 		break;
 	    }
 	    while((!MATH_OP_EMPTY) &&
-		  (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_SUB))) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
+		  (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_SUB)))
+		ip = emit_math_op(ip, MATH_OP_POP);
 	    MATH_OP_PUSH(GERBV_OPCODE_SUB);
+	    operand_expected = 1;
 	    break;
 	case '/':
 	    while ((!MATH_OP_EMPTY)  &&
-		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_DIV))) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
+		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_DIV)))
+		ip = emit_math_op(ip, MATH_OP_POP);
 	    MATH_OP_PUSH(GERBV_OPCODE_DIV);
-	    comma = 1;
+	    operand_expected = 1;
 	    break;
 	case 'X':
 	case 'x':
 	    while ((!MATH_OP_EMPTY) &&
-		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_MUL))) {
-		ip->next = new_instruction(); /* XXX Check return value */
-		ip = ip->next;
-		ip->opcode = MATH_OP_POP;
-	    }
+		   (math_op_prec(MATH_OP_TOP) >= math_op_prec(GERBV_OPCODE_MUL)))
+		ip = emit_math_op(ip, MATH_OP_POP);
 	    MATH_OP_PUSH(GERBV_OPCODE_MUL);
-	    comma = 1;
+	    operand_expected = 1;
+	    break;
+	case '(':
+	    MATH_OP_PUSH(MATH_OP_LPAREN);
+	    operand_expected = 1;
+	    break;
+	case ')':
+	    if (operand_expected && MATH_OP_TOP == MATH_OP_LPAREN) {
+		GERB_COMPILE_ERROR(_("Empty brackets in aperture macro %s; "
+				     "ignored"),
+				   amacro->name ? amacro->name : "");
+		math_op_idx--; /* drop the '(' marker; operand still expected */
+		break;
+	    }
+	    while ((!MATH_OP_EMPTY) && (MATH_OP_TOP != MATH_OP_LPAREN))
+		ip = emit_math_op(ip, MATH_OP_POP);
+	    if (MATH_OP_EMPTY)
+		GERB_COMPILE_ERROR(_("Unbalanced ')' in aperture macro %s; "
+				     "opened at the start of the expression"),
+				   amacro->name ? amacro->name : "");
+	    else
+		math_op_idx--; /* drop the '(' marker */
+	    operand_expected = 0;
 	    break;
 	case '0':
 	    /*
@@ -283,10 +351,7 @@ parse_aperture_macro(gerb_file_t *fd)
 	    ip->opcode = GERBV_OPCODE_PUSH;
 	    amacro->nuf_push++;
 	    ip->data.fval = gerb_fgetdouble(fd);
-	    if (neg) 
-		ip->data.fval = -ip->data.fval;
-	    neg = 0;
-	    comma = 0;
+	    operand_expected = 0;
 	    break;
 	case '%':
 	    gerb_ungetc(fd);  /* Must return with % first in string
@@ -296,13 +361,20 @@ parse_aperture_macro(gerb_file_t *fd)
 	    /* Whitespace */
 	    break;
 	}
+	if (math_op_overflow) {
+	    GERB_COMPILE_ERROR(_("Arithmetic expression in aperture macro %s "
+				 "is too complex (operator stack overflow); "
+				 "operator ignored"),
+			       amacro->name ? amacro->name : "");
+	    math_op_overflow = 0;
+	}
 	if (c == EOF) {
 	    continueLoop = 0;
 	}
     }
     free (amacro);
     return NULL;
-}
+} /* parse_aperture_macro */
 
 
 void 
