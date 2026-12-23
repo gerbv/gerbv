@@ -365,6 +365,7 @@ gerbv_draw_amacro(cairo_t *cairoTarget, cairo_operator_t clearOperator,
 	gerbv_simplified_amacro_t *ls = s;
 	gboolean doVectorExportFix;
 	double bg_r, bg_g, bg_b; /* Background color */
+	cairo_operator_t compositeOperator = CAIRO_OPERATOR_OVER;
 	int ret = 1;
 
 	DPRINTF("Drawing simplified aperture macros:\n");
@@ -387,8 +388,25 @@ gerbv_draw_amacro(cairo_t *cairoTarget, cairo_operator_t clearOperator,
 		break;
 	}
 
-	if (usesClearPrimitive)
+	if (usesClearPrimitive) {
+		/* Never paint the group with CAIRO_OPERATOR_CLEAR: it ignores the
+		 * group content and erases everything.
+		 *
+		 * Exposure only applies inside the macro, so build the shape as if
+		 * the polarity was dark and then add or subtract it as a whole.
+		 *
+		 * Vector export emulates clearing by drawing with the background
+		 * color, so there the operators are kept and the group is always
+		 * painted on top. */
+		if (!doVectorExportFix) {
+			if (darkOperator == CAIRO_OPERATOR_CLEAR)
+				compositeOperator = CAIRO_OPERATOR_DEST_OUT;
+			clearOperator = CAIRO_OPERATOR_CLEAR;
+			darkOperator = CAIRO_OPERATOR_OVER;
+		}
 		cairo_push_group (cairoTarget);
+		cairo_set_operator (cairoTarget, darkOperator);
+	}
 
 	while (ls != NULL) {
 		/* 
@@ -755,6 +773,7 @@ gerbv_draw_amacro(cairo_t *cairoTarget, cairo_operator_t clearOperator,
 
 	if (usesClearPrimitive) {
 		cairo_pop_group_to_source (cairoTarget);
+		cairo_set_operator (cairoTarget, compositeOperator);
 		cairo_paint (cairoTarget);
 	}
 
