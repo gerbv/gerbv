@@ -812,7 +812,7 @@ gerbv_image_copy_image (gerbv_image_t *sourceImage, /*!< the source image */
 );
 
 //! Duplicate an existing image and return the new copy
-//! \return the newly created image
+//! \return the newly created image or NULL if copying or transformation failed
 gerbv_image_t *
 gerbv_image_duplicate_image (gerbv_image_t *sourceImage, /*!< the source image */
 	gerbv_user_transformation_t *transform /*!< the transformation to apply to the new image, or NULL for none */

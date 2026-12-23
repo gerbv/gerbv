@@ -141,19 +141,45 @@ lrealpath (const char *filename)
      It also converts all forward slashes to back slashes.  */
 #elif defined (_WIN32)
   {
-    char buf[MAX_PATH];
-    char* basename;
-    DWORD len = GetFullPathName (filename, MAX_PATH, buf, &basename);
-    if (len == 0 || len > MAX_PATH - 1)
+    int wlen = MultiByteToWideChar (CP_UTF8, 0, filename, -1, NULL, 0);
+    if (wlen <= 0)
       return strdup (filename);
-    else
+    wchar_t *wpath = (wchar_t *) malloc ((size_t) wlen * sizeof (wchar_t));
+    if (wpath == NULL)
+      return NULL;
+    MultiByteToWideChar (CP_UTF8, 0, filename, -1, wpath, wlen);
+
+    DWORD flen = GetFullPathNameW (wpath, 0, NULL, NULL);
+    if (flen == 0)
       {
-	/* The file system is case-preserving but case-insensitive,
-	   Canonicalize to lowercase, using the codepage associated
-	   with the process locale.  */
-        CharLowerBuff (buf, len);
-        return strdup (buf);
+        free (wpath);
+        return strdup (filename);
       }
+    wchar_t *wfull = (wchar_t *) malloc ((size_t) flen * sizeof (wchar_t));
+    if (wfull == NULL)
+      {
+        free (wpath);
+        return NULL;
+      }
+    DWORD got = GetFullPathNameW (wpath, flen, wfull, NULL);
+    free (wpath);
+    if (got == 0 || got >= flen)
+      {
+        free (wfull);
+        return strdup (filename);
+      }
+
+    int ulen = WideCharToMultiByte (CP_UTF8, 0, wfull, -1, NULL, 0, NULL, NULL);
+    if (ulen <= 0)
+      {
+        free (wfull);
+        return strdup (filename);
+      }
+    char *utf8 = (char *) malloc ((size_t) ulen);
+    if (utf8 != NULL)
+      WideCharToMultiByte (CP_UTF8, 0, wfull, -1, utf8, ulen, NULL, NULL);
+    free (wfull);
+    return utf8;
   }
 #else
 

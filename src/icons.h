@@ -10,6 +10,33 @@ typedef struct icon {
   const guchar *data;
 } icon;
 
+/* Movable top layer above a fixed grey layer (22x22, decoded directly to
+ * RGBA so no GdkPixbuf XPM loader module is required). */
+static const char *move_layer_pixels[22] = {
+  "                      ",
+  "     .................",
+  "     .bbbbbbbwbbbbbbb.",
+  "     .bbbbbbwwwbbbbbb.",
+  "     .bbbbbwwwwwbbbbb.",
+  "     .bbbbbbbwbbbbbbb.",
+  "     .bbbwbbbwbbbwbbb.",
+  ".... .bbwwbbbwbbbwwbb.",
+  ".+++ .bwwwwwwwwwwwwwb.",
+  ".+++ .bbwwbbbwbbbwwbb.",
+  ".+++ .bbbwbbbwbbbwbbb.",
+  ".+++ .bbbbbbbwbbbbbbb.",
+  ".+++ .bbbbbwwwwwbbbbb.",
+  ".+++ .bbbbbbwwwbbbbbb.",
+  ".+++ .bbbbbbbwbbbbbbb.",
+  ".+++ .................",
+  ".+++                  ",
+  ".+++++++++++++++.     ",
+  ".+++++++++++++++.     ",
+  ".+++++++++++++++.     ",
+  ".................     ",
+  "                      "
+};
+
 static const guchar lzoom_data[] =
 { ""
   "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0IIIN444\243---\335))"

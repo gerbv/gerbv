@@ -164,6 +164,11 @@ callbacks_scrollbar_button_released (GtkWidget *widget, GdkEventButton *event);
 gboolean
 callbacks_scrollbar_button_pressed (GtkWidget *widget, GdkEventButton *event);
 
+gerbv_fileinfo_t *callbacks_active_visible_layer (void);
+
+gboolean
+callbacks_drawingarea_grab_broken (GtkWidget *widget, GdkEventGrabBroken *event);
+
 gboolean
 callbacks_drawingarea_motion_notify_event (GtkWidget *widget, GdkEventMotion *event);
 

@@ -142,22 +142,17 @@ draw_check_if_object_is_in_selected_area (cairo_t *cairoTarget,
 		enum draw_mode drawMode)
 {
 	gerbv_selection_item_t sItem = {image, net};
-	gdouble corner1X, corner1Y, corner2X, corner2Y;
+	gdouble corner1X, corner1Y;
 	gdouble x1, x2, y1, y2;
-	gdouble minX, minY, maxX, maxY;
-
-	corner1X = selectionInfo->lowerLeftX;
-	corner1Y = selectionInfo->lowerLeftY;
-	corner2X = selectionInfo->upperRightX;
-	corner2Y = selectionInfo->upperRightY;
-
-	/* calculate the coordinate of the user's click in the current
-	   transformation matrix */
-	cairo_device_to_user (cairoTarget, &corner1X, &corner1Y);
-	cairo_device_to_user (cairoTarget, &corner2X, &corner2Y);
 
 	switch (selectionInfo->type) {
 	case GERBV_SELECTION_POINT_CLICK:
+		corner1X = selectionInfo->lowerLeftX;
+		corner1Y = selectionInfo->lowerLeftY;
+		/* calculate the coordinate of the user's click in the current
+		   transformation matrix */
+		cairo_device_to_user (cairoTarget, &corner1X, &corner1Y);
+
 		/* use the cairo in_fill routine to see if the point is within the
 		   drawn area */
 		if ((isStroke && cairo_in_stroke (cairoTarget, corner1X, corner1Y)) ||
@@ -171,20 +166,36 @@ draw_check_if_object_is_in_selected_area (cairo_t *cairoTarget,
 		}
 		break;
 
-	case GERBV_SELECTION_DRAG_BOX:
-		/* we can't assume the "lowerleft" corner is actually in the lower left,
-		   since the cairo transformation matrix may be mirrored,etc */
-		minX = MIN(corner1X,corner2X);
-		maxX = MAX(corner1X,corner2X);
-		minY = MIN(corner1Y,corner2Y);
-		maxY = MAX(corner1Y,corner2Y);
-
-		if (isStroke)
-			cairo_stroke_extents (cairoTarget, &x1, &y1, &x2, &y2);
-		else
+	case GERBV_SELECTION_DRAG_BOX: {
+		/* Cairo stores the path in device coordinates. Ask for the extents
+		 * on the screen axes directly: rotating a user-space bounding box
+		 * back to the screen would enlarge it a second time. */
+		cairo_save (cairoTarget);
+		if (isStroke) {
+			/* Keep the pen's horizontal and vertical radii under the
+			 * layer's scale, rotation and reflection. */
+			cairo_matrix_t m;
+			cairo_get_matrix (cairoTarget, &m);
+			double sx = hypot (m.xx, m.xy), sy = hypot (m.yx, m.yy);
+			cairo_identity_matrix (cairoTarget);
+			if (sx > 0 && sy > 0) {
+				cairo_scale (cairoTarget, sx, sy);
+				cairo_stroke_extents (cairoTarget, &x1, &y1, &x2, &y2);
+				cairo_user_to_device (cairoTarget, &x1, &y1);
+				cairo_user_to_device (cairoTarget, &x2, &y2);
+			} else {
+				cairo_fill_extents (cairoTarget, &x1, &y1, &x2, &y2);
+			}
+		} else {
+			cairo_identity_matrix (cairoTarget);
 			cairo_fill_extents (cairoTarget, &x1, &y1, &x2, &y2);
+		}
+		cairo_restore (cairoTarget);
 
-		if ((minX < x1) && (minY < y1) && (maxX > x2) && (maxY > y2)) {
+		if ((selectionInfo->lowerLeftX < x1) &&
+				(selectionInfo->lowerLeftY < y1) &&
+				(selectionInfo->upperRightX > x2) &&
+				(selectionInfo->upperRightY > y2)) {
 			if (!draw_net_is_in_selection_buffer_remove (net,
 					selectionInfo,
 					(drawMode == FIND_SELECTIONS_TOGGLE))) {
@@ -192,6 +203,7 @@ draw_check_if_object_is_in_selected_area (cairo_t *cairoTarget,
 			}
 		}
 		break;
+	}
 	default:
 		break;
 	}
@@ -1443,18 +1455,24 @@ draw_image_to_cairo_target (cairo_t *cairoTarget, gerbv_image_t *image,
 					else
 						criticalRadius = image->aperture[net->aperture]->parameter[0]/2.0;
 					lineWidth = criticalRadius*2.0;
-					// convert to a pixel integer
-					cairo_user_to_device_distance (cairoTarget, &lineWidth, &x1);
-					if (pixelOutput) {
-						lineWidth = round(lineWidth);
-						if ((int)lineWidth % 2) {
-							oddWidth = TRUE;
+					if (pixelOutput && fabs (transform.rotation) > GERBV_PRECISION_ANGLE_RAD) {
+						/* Measure the whole rotated width vector, independent
+						 * of the line origin (including quarter turns). */
+						double wx = 1.0, wy = 0.0;
+						cairo_user_to_device_distance (cairoTarget, &wx, &wy);
+						double scale = hypot (wx, wy);
+						if (scale > 0) {
+							double pixels = MAX (1.0, round (lineWidth * scale));
+							oddWidth = fmod (pixels, 2.0) != 0;
+							lineWidth = pixels / scale;
 						}
-						else {
-							oddWidth = FALSE;
-						}
+					} else if (pixelOutput) {
+						/* Preserve legacy pixel alignment for unedited layers. */
+						cairo_user_to_device_distance (cairoTarget, &lineWidth, &x1);
+						lineWidth = round (lineWidth);
+						oddWidth = fmod (lineWidth, 2.0) != 0;
+						cairo_device_to_user_distance (cairoTarget, &lineWidth, &x1);
 					}
-					cairo_device_to_user_distance (cairoTarget, &lineWidth, &x1);
 					cairo_set_line_width (cairoTarget, lineWidth);
 
 					switch (net->interpolation) {

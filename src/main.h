@@ -36,8 +36,8 @@ extern "C" {
 typedef enum {GERBV_MILS, GERBV_MMS, GERBV_INS} gerbv_gui_unit_t;
 typedef enum {ZOOM_IN, ZOOM_OUT, ZOOM_FIT, ZOOM_IN_CMOUSE, ZOOM_OUT_CMOUSE, ZOOM_SET } gerbv_zoom_dir_t;
 typedef enum {NORMAL, IN_MOVE, IN_ZOOM_OUTLINE, IN_MEASURE, ALT_PRESSED,
-		IN_SELECTION_DRAG, SCROLLBAR} gerbv_state_t;
-typedef enum {POINTER, PAN, ZOOM, MEASURE} gerbv_tool_t;
+		IN_SELECTION_DRAG, IN_LAYER_DRAG, SCROLLBAR} gerbv_state_t;
+typedef enum {POINTER, PAN, ZOOM, MEASURE, MOVE_LAYER} gerbv_tool_t;
 
 typedef struct {
     GtkWidget *drawing_area;
@@ -72,6 +72,7 @@ typedef struct {
 	GtkWidget *toolButtonPan;
 	GtkWidget *toolButtonZoom;
 	GtkWidget *toolButtonMeasure;
+	GtkWidget *toolButtonMoveLayer;
 	gboolean updatingTools;
 	GtkWidget *layerTreePopupMenu;
 	GtkWidget *drawWindowPopupMenu;
@@ -111,6 +112,10 @@ typedef struct {
     gint last_y;
     gint start_x;		/* Zoom box start screen coordinates */
     gint start_y;
+
+    gerbv_fileinfo_t *drag_layer; /* Only used during IN_LAYER_DRAG */
+    gint drag_off_x;		/* Screen pixel offset during IN_LAYER_DRAG */
+    gint drag_off_y;
 
     gint off_x;			/* Offset current pixmap when panning */
     gint off_y;
